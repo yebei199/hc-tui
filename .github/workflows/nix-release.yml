@@ -1,0 +1,72 @@
+# Builds the upstream commit in nix/release.json and publishes the binary.
+# Push a tag nix-v<upstream version>-<build number> on the nix branch to run it.
+name: nix-release
+
+on:
+  push:
+    tags: ["nix-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      asset: ${{ steps.build.outputs.asset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Check the tag against release.json
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version nix/release.json)
+          rev=$(jq -r .rev nix/release.json)
+          case "$GITHUB_REF_NAME" in "nix-v$version-"*) ;; *) echo "tag does not name $version" >&2; exit 1 ;; esac
+          upstream=$(git ls-remote https://github.com/followcat/hc-tui.git "refs/tags/v$version^{}" "refs/tags/v$version" | sort -k2 | tail -1 | cut -f1)
+          echo "upstream v$version is $upstream, building $rev"
+          test "$upstream" = "$rev"
+      - name: Build
+        id: build
+        run: |
+          set -euo pipefail
+          nix build -L .#tarball
+          asset=hc-tui-$(jq -r .version nix/release.json)-x86_64-linux-gnu.tar.gz
+          mkdir dist
+          cp -L result "dist/$asset"
+          (cd dist && sha256sum "$asset" | tee sha256sums.txt)
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/${{ needs.build.outputs.asset }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file nix/release-notes.md dist/*
