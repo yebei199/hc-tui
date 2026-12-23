@@ -47,6 +47,7 @@ impl App {
             }
             self.presentation
                 .project(&self.view, &mut self.projection, &self.waiting);
+            self.follow_moved_tabs(&old_projection);
             self.sync_agent_status_clock(Instant::now());
             self.apply_branch_overlay();
             self.probe

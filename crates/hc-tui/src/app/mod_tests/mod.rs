@@ -25,6 +25,7 @@ mod float_size;
 mod float_size_wire;
 mod float_takeover;
 mod floats;
+mod floats_follow;
 mod floats_lifecycle;
 mod focus_request;
 mod focus_request_gates;
