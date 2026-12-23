@@ -219,7 +219,7 @@ pub(super) fn render_compact_agent_panel(
         agent_scroll,
         hits,
         target,
-        PanelRow::lines,
+        |row, width| row.lines(width, config),
         PanelRow::is_open_header,
         |buffer, rect, row, hits| match row {
             PanelRow::Agent(row) => {

@@ -67,6 +67,28 @@ as writing `rows = [["state_icon", "machine", "workspace", "tab"], ["agent",
   with the row. Hidden worker rows keep only their name there.
 - An agent with no message keeps its normal text.
 
+hc-tui only: `wrap_rows` under `[ui.sidebar.agents]` (default `false`, which
+keeps one line per row as herdr does). When on, a row of `rows` or
+`rows_by_agent` that does not fit the panel continues on a second line under
+its first text token, instead of losing its end:
+
+```toml
+[ui.sidebar.agents]
+wrap_rows = true
+rows = [["state_icon", "pane"], ["agent"]]
+```
+
+A row takes two lines at most, and text left over ends in `…`. Lines break
+between words, or between any two wide characters; widths are counted in
+cells, so a wide character is never cut in half. In a panel too narrow for
+the indent the second line starts at the row's edge. Both lines are the
+agent's row: the focused background, clicks, the context menu and scrolling
+cover them, and `│` tree lines pass through the second one. The helper
+chevron stays on the first line. The panel measures rows without the
+scrollbar's column when one shows. Space headers, group headers and helper
+summaries keep one line, and `compact_sidebar`, the collapsed strip and the
+rail ignore the setting.
+
 There is one deliberate exception to "no inferred status": **Waiting**, an
 overlay that stands in for a shown `Idle` — and, for Claude Code, a shown
 `Working` — never a core word, never a core state change, and no agent's

@@ -123,7 +123,7 @@ pub(crate) fn render_agent_panel_with_folds(
         agent_scroll,
         hits,
         target,
-        PanelRow::lines,
+        |row, width| row.lines(width, config),
         PanelRow::is_open_header,
         |buffer, rect, row, hits| match row {
             PanelRow::Agent(row) => {
@@ -224,7 +224,7 @@ pub(crate) fn render_agent_list<T>(
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
     reveal: Option<usize>,
-    row_lines: impl Fn(&T) -> usize,
+    row_lines: impl Fn(&T, u16) -> usize,
     is_header: impl Fn(&T) -> bool,
     render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
 ) {
@@ -257,7 +257,7 @@ pub(super) fn render_agent_list_with_layout<T>(
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
     reveal: Option<usize>,
-    row_lines: impl Fn(&T) -> usize,
+    row_lines: impl Fn(&T, u16) -> usize,
     is_header: impl Fn(&T) -> bool,
     mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
 ) {
@@ -285,15 +285,26 @@ pub(super) fn render_agent_list_with_layout<T>(
         return;
     }
 
-    let row_heights = rows
-        .iter()
-        .map(|row| row_lines(row).max(1).min(u16::MAX as usize) as u16)
-        .collect::<Vec<_>>();
+    let measure = |width: u16| {
+        rows.iter()
+            .map(|row| row_lines(row, width).clamp(1, u16::MAX as usize) as u16)
+            .collect::<Vec<_>>()
+    };
+    let mut content_width = body.width;
+    let mut row_heights = measure(content_width);
     let gaps = rows
         .iter()
         .enumerate()
         .map(|(index, _)| if index + 1 < rows.len() { row_gap } else { 0 })
         .collect::<Vec<_>>();
+    let overflows = super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, 0)
+        .max_offset_from_bottom
+        > 0;
+    if overflows && body.width > 1 {
+        // The scrollbar takes a column, so a wrapped row may need another line.
+        content_width -= 1;
+        row_heights = measure(content_width);
+    }
     if let Some(target) = reveal {
         *agent_scroll = super::scroll::list_scroll_start_to_reveal_in_section(
             &row_heights,
@@ -312,7 +323,6 @@ pub(super) fn render_agent_list_with_layout<T>(
         .max_offset_from_bottom
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
-    let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
     let mut y = body.y;
     for (index, row) in rows.iter().enumerate().skip(*agent_scroll) {
         let height = row_heights[index].min(body.height);
@@ -348,3 +358,7 @@ mod names_tests;
 #[cfg(test)]
 #[path = "agent_connector_tests.rs"]
 mod connector_tests;
+
+#[cfg(test)]
+#[path = "agent_wrap_tests.rs"]
+mod wrap_tests;

@@ -79,7 +79,7 @@ pub(crate) fn entries(snapshot: &ClientShellSnapshot, shell: &ClientShellConfig)
 /// `row` drawn in a `width`-wide buffer.
 #[rustfmt::skip]
 pub(crate) fn buffer(row: &AgentRow, shell: &ClientShellConfig, width: u16) -> Buffer {
-    let height = row.rows.len().max(1) as u16;
+    let height = row.height(width, shell).max(1) as u16;
     let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
     super::agents::render_agent_row(&mut buffer, Rect::new(0, 0, width, height), row, shell);
     buffer

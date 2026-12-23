@@ -91,6 +91,7 @@ mod sidebar_tab_rows_collapse;
 mod sidebar_tab_rows_focus;
 mod sidebar_tab_rows_short;
 mod sidebar_tab_rows_worktree;
+mod sidebar_wrapped_rows;
 mod size_notice_retarget;
 mod ssh_docker_drift_notice;
 mod ssh_docker_drift_policy;

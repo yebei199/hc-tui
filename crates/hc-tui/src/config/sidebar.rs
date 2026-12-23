@@ -339,6 +339,8 @@ pub struct AgentsSidebarConfig {
     #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
     pub rows_by_agent: BTreeMap<String, AgentSidebarRows>,
     pub row_gap: u16,
+    /// hc-tui only: a row too long for the panel continues on a second line.
+    pub wrap_rows: bool,
 }
 
 impl AgentsSidebarConfig {
@@ -363,6 +365,7 @@ impl Default for AgentsSidebarConfig {
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
+            wrap_rows: false,
         }
     }
 }

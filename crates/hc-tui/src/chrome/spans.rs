@@ -73,15 +73,7 @@ pub(crate) fn resolved_token_spans(
 ) -> Vec<Span<'static>> {
     let fixed_widths = resolved
         .iter()
-        .map(|token| match &token.kind {
-            ResolvedTokenKind::StateIcon => display_width(state_icon.0),
-            ResolvedTokenKind::GitStatus { ahead, behind } => {
-                usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
-                    + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
-                    + usize::from(*ahead > 0 && *behind > 0)
-            }
-            _ => 0,
-        })
+        .map(|token| fixed_token_width(&token.kind, state_icon.0))
         .collect::<Vec<_>>();
     let flexible_widths = resolved
         .iter()
@@ -233,6 +225,19 @@ pub(crate) fn resolved_token_spans(
         }
     }
     spans
+}
+
+/// The cells of a token that is never truncated; 0 for a text token.
+pub(super) fn fixed_token_width(kind: &ResolvedTokenKind, state_icon: &str) -> usize {
+    match kind {
+        ResolvedTokenKind::StateIcon => display_width(state_icon),
+        ResolvedTokenKind::GitStatus { ahead, behind } => {
+            usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
+                + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
+                + usize::from(*ahead > 0 && *behind > 0)
+        }
+        _ => 0,
+    }
 }
 
 fn apply_token_style(mut style: Style, patch: SidebarTokenStyle) -> Style {
