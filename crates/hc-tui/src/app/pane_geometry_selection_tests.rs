@@ -46,8 +46,6 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
         "child".into(),
         record("future-state", "child-app", "child-title"),
     );
-    term.labels
-        .insert("herdr.title".into(), "manual-title".into());
     let mut app = app_with(term.clone());
     let row = &app.projection.snapshot.agents[0];
     assert_eq!(row.agent_status, AgentStatus::Idle);
@@ -55,13 +53,9 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
     assert_eq!(row.title.as_deref(), Some("root-title"));
     assert_eq!(border_label(&app, "t1").as_deref(), Some("root-title"));
 
-    term.status.as_mut().unwrap().title.clear();
-    replace(&mut app, 2, &term);
-    assert_eq!(border_label(&app, "t1").as_deref(), Some("manual-title"));
-
     term.state = "finished".into();
     term.pid = None;
-    replace(&mut app, 3, &term);
+    replace(&mut app, 2, &term);
     assert!(app.projection.snapshot.agents.is_empty());
     assert_eq!(border_label(&app, "t1").as_deref(), Some("child-title"));
 }
@@ -90,6 +84,28 @@ async fn error_record_beats_auxiliary_idle_or_working_in_snapshot_and_border() {
     assert_eq!(row.agent.as_deref(), Some("child-app"));
     assert_eq!(row.title.as_deref(), Some("child-error"));
     assert_eq!(border_label(&app, "t1").as_deref(), Some("child-error"));
+}
+
+#[tokio::test]
+async fn a_label_given_by_hand_names_the_border_before_the_reported_title() {
+    let mut term = agent("t1", "working");
+    term.status = Some(record("working", "root-app", "root-title"));
+    let title_label = |term: &mut CoreTerminal, label: &str| {
+        term.labels.insert("herdr.title".into(), label.into());
+    };
+    title_label(&mut term, "manual-title");
+    let mut app = app_with(term.clone());
+    assert_eq!(border_label(&app, "t1").as_deref(), Some("manual-title"));
+
+    // A blank label names nothing: the reported title shows.
+    title_label(&mut term, "  ");
+    replace(&mut app, 2, &term);
+    assert_eq!(border_label(&app, "t1").as_deref(), Some("root-title"));
+
+    title_label(&mut term, "manual-title");
+    term.status.as_mut().unwrap().title.clear();
+    replace(&mut app, 3, &term);
+    assert_eq!(border_label(&app, "t1").as_deref(), Some("manual-title"));
 }
 
 #[tokio::test]

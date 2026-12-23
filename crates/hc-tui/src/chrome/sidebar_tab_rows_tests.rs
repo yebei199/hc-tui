@@ -208,6 +208,32 @@ fn agent_rows_are_named_by_pane_name_then_title_then_app_then_pane_id() {
 }
 
 #[test]
+fn an_agent_row_reads_the_label_given_by_hand_before_the_terminal_name() {
+    let web = tab("w", "web", AgentStatus::Working);
+    let mut snap = snapshot(
+        vec![workspace("w", "web")],
+        vec![web.clone()],
+        vec![
+            agent(&web, "p1", AgentStatus::Working),
+            agent(&web, "p2", AgentStatus::Working),
+        ],
+    );
+    snap.panes.push(ClientShellPane {
+        pane_id: "p1".into(),
+        workspace_id: "w".into(),
+        tab_id: "web".into(),
+        label: Some("by-hand".into()),
+        cwd: None,
+        foreground_cwd: None,
+        focused: false,
+        right_click_passthrough: false,
+    });
+    let rows = child_rows(&snap, &snap.workspaces[0]);
+    assert_eq!(rows[1].label, "by-hand");
+    assert_eq!(rows[2].label, "n-p2");
+}
+
+#[test]
 fn a_collapsed_worktree_group_shows_only_the_parents_own_tabs() {
     let tree = |linked: bool| {
         Some(ClientShellWorktree {

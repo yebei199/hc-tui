@@ -56,16 +56,21 @@ impl ChildRow {
 }
 
 /// The name of an agent row. Sub-rows only appear for tabs with two or more
-/// agents, which are often the same app, so the pane's own name and the
-/// agent's title come before the app name.
-fn agent_label(agent: &ClientShellAgent) -> String {
+/// agents, which are often the same app, so the label given to the pane by
+/// hand, the terminal's name and the agent's title come before the app name.
+fn agent_label(snapshot: &ClientShellSnapshot, agent: &ClientShellAgent) -> String {
     let non_empty = |value: &Option<String>| {
         value
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .map(str::to_owned)
     };
-    non_empty(&agent.name)
+    snapshot
+        .panes
+        .iter()
+        .find(|pane| pane.pane_id == agent.pane_id)
+        .and_then(|pane| non_empty(&pane.label))
+        .or_else(|| non_empty(&agent.name))
         .or_else(|| non_empty(&agent.title))
         .or_else(|| non_empty(&agent.display_agent))
         .or_else(|| non_empty(&agent.agent))
@@ -121,7 +126,7 @@ pub(crate) fn child_rows(
                 target: WorkspaceChild::Agent {
                     pane_id: agent.pane_id.clone(),
                 },
-                label: agent_label(agent),
+                label: agent_label(snapshot, agent),
                 status: agent.agent_status,
                 active: false,
                 last: false,

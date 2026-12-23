@@ -620,6 +620,13 @@ Everything else on the compared surfaces still diffs normally.
   deliberate, user-requested addition beyond the pinned source; a parity
   checkpoint whose only difference is the list's position after a focus
   change is documented here rather than treated as a bug.
+- **A pane's manual label comes first.** herdr shows the agent's reported
+  title before the label given by hand, both in the sidebar's `pane` token
+  (`src/client/shell/agent_sidebar.rs`) and on the pane border
+  (`src/terminal/state.rs::border_label`), so a renamed pane keeps showing the
+  program's title. Its navigator puts the label first. hc-tui puts the label
+  first everywhere; a pane without one shows the reported title as before. The
+  order is decided in one place, `chrome/pane_name.rs`.
 - **Chronology after a server restart.** hc keeps its activity domain across
   an owned restart (the epoch changes, existing markers baseline into the new
   epoch). Herdr's `server live-handoff` replaces the server but resets
