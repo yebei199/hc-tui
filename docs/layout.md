@@ -93,6 +93,11 @@ does nothing until a request with a new `id` arrives:
   when it switches to a different core, becomes the baseline and is not applied.
   The last applied `id` survives reconnects to the same core.
 
+A floating pane, popup or peek stays with its tab when that agreement renames
+the tab. A client follows the tab's terminals, whichever id they are shown under;
+one started later resolves the id in the float's `hc-tui.owner-tab` label through the
+stored agreement, and ends no float as orphaned before it has read the document.
+
 Creating a tab or split uses `terminal.run`, with `herdr.space`, `herdr.tab`
 and `herdr.seen=0` labels. Opaque label identities for cwd-only groups are
 agreed by CAS before promotion. Concurrent clients reuse that agreement;

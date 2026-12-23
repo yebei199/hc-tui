@@ -71,6 +71,7 @@ mod navigator;
 mod notices;
 pub(crate) mod notifications;
 mod notifications_focus;
+mod owner_follow;
 mod pane;
 mod pane_geometry;
 mod pane_mouse;

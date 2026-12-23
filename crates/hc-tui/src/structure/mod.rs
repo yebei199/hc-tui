@@ -118,6 +118,15 @@ impl Document {
         }
         Ok(document)
     }
+
+    /// The layout key an adoption gave the tab stored under `key` before.
+    pub(crate) fn adopted_tab(&self, key: &str) -> Option<String> {
+        self.adoptions.values().find_map(|adoption| {
+            let (space, tab) = (&adoption.space, adoption.tabs.get(key)?);
+            let id = format!("space:{}:{space}/tab:{}:{tab}", space.len(), tab.len());
+            Some(crate::project::layout_key(adoption.machine.as_deref(), &id))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

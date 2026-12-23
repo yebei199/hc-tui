@@ -63,6 +63,12 @@ impl App {
         !snapshot.tabs.iter().any(|t| t.tab_id == tab)
     }
 
+    /// `float_owner_gone`, once the layout document can tell whether the tab
+    /// only changed its identity.
+    pub(super) fn owner_gone(&self, owner: &str) -> bool {
+        !self.layout_unread() && Self::float_owner_gone(&self.projection.endpoints, owner)
+    }
+
     /// Hidden floats after every publish: record sightings, drop
     /// `rm`-reaped exits, kill floats whose owner tab is really gone,
     /// and adopt labeled records a restart left behind.
@@ -86,9 +92,7 @@ impl App {
         let kill = self
             .floats
             .iter()
-            .filter(|(key, entry)| {
-                !entry.kill_sent && Self::float_owner_gone(&self.projection.endpoints, &key.owner)
-            })
+            .filter(|(key, entry)| !entry.kill_sent && self.owner_gone(&key.owner))
             .map(|(key, entry)| (key.clone(), entry.terminal.clone(), entry.created_ms))
             .collect::<Vec<_>>();
         for (key, terminal, created_ms) in kill {
@@ -129,7 +133,14 @@ impl App {
                 Some((key, term.address.clone(), term.created_ms))
             })
             .collect::<Vec<_>>();
-        for (key, terminal, created_ms) in adoptable {
+        for (mut key, terminal, created_ms) in adoptable {
+            // Its label keeps the tab id it started under.
+            if self.holds_float(&terminal) {
+                continue;
+            }
+            if let Some(owner) = self.moved_tab(&key.owner, None) {
+                key.owner = owner;
+            }
             let claimed = self
                 .floats
                 .get(&key)

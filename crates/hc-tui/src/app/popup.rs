@@ -381,6 +381,11 @@ impl App {
             return;
         }
         let focused_owner = self.focused_owner_key();
+        let owner_gone = self
+            .popup
+            .as_ref()
+            .and_then(|popup| popup.key.as_ref())
+            .is_some_and(|key| self.owner_gone(&key.owner));
         if let Some(popup) = &mut self.popup {
             let seen = self.view.inventory.get(&popup.terminal).is_some();
             popup.seen |= seen;
@@ -390,9 +395,6 @@ impl App {
                 // The qualified owner tab disappeared for good — kill.
                 // `sync_float_focus` normally demotes a focus switch the
                 // same event; the wrong-owner arm stays defensive.
-                let owner_gone = popup.key.as_ref().is_some_and(|key| {
-                    Self::float_owner_gone(&self.projection.endpoints, &key.owner)
-                });
                 let wrong_tab = popup
                     .key
                     .as_ref()
