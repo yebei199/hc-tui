@@ -5,8 +5,8 @@ description: "Use when working in hc-tui and the user asks to open another agent
 
 # hc-tui: how the person sees your terminals
 
-hc-tui is a terminal client for `hc`. It renders what `hc` runs and has no
-control CLI for agents. Read `hc --skill` before running any `hc` command:
+hc-tui is a terminal client for `hc`. It renders what `hc` runs, and its
+`layout` commands place terminals for you. Read `hc --skill` before running any `hc` command:
 the installed `hc` binary is the authority for commands, flags, templates,
 messaging, waits, and recovery; this manual covers only how hc-tui arranges,
 names, and displays terminals. The desktop window has its own manual
@@ -19,10 +19,32 @@ same space and tab appear as *panes* side by side.
 
 ## Safe commands
 
-Inspect with `hc ls` and `hc get <t>`. From `hc-tui`, run only `--version`,
-`--help`, and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
-person; inside an hc terminal it stops with `nesting is blocked`. Never stop,
-restart, or upgrade the person's `hc` core or `hc-tui` unless asked.
+Inspect with `hc ls`, `hc get <t>` and `hc-tui layout show`. From `hc-tui`, run
+only `layout`, `--version`, `--help`, and `--skill`.
+Bare `hc-tui` takes over the terminal and waits for a person; inside an hc
+terminal it stops with `nesting is blocked`. Never stop, restart, or upgrade
+the person's `hc` core or `hc-tui` unless asked.
+
+## Open, split and name panes
+
+When the person asked to see something, `hc-tui layout` puts it where you say.
+`<t>` is a terminal address, usually `$HC_TERMINAL_ID`.
+
+```sh
+hc-tui layout show                                   # spaces, tabs and splits as JSON
+hc-tui layout run --tab <t> --name logs -- tail -f app.log    # new tab in <t>'s space
+hc-tui layout run --split <t> down --ratio 0.8 --title tests -- bun test --watch
+hc-tui layout run --space --name app --cwd /path/to/app       # new space, default shell
+hc-tui layout rename --tab <t> review                # --space names the space; "" undoes it
+hc-tui layout focus <t>                              # every open client shows it
+hc-tui layout close <t>                              # ends the program and its pane
+```
+
+`run` prints `{"terminal":"t9",...}`; use that address with `hc`. Focus moves only
+with `--focus`, so leave it out unless the person wants to be taken there.
+Failures are JSON on stderr: `not_found` means the target is gone, `core_stopped`
+(exit 3) that no core runs. An error with a `"terminal"` means that program runs:
+never start it twice. After `timeout` look with `show` before you run it again. Close only terminals you started. Done when `show` lists the pane.
 
 ## Choose where the agent appears
 
@@ -32,7 +54,7 @@ Match the layout to what the person asked for:
 |---|---|
 | Background helper or quick review ("check this for me") | Default child worker: no `herdr.space` label; appears nested under your agent row and opens in a popup, keeping the tab bar clean. |
 | New tab in the same workspace ("open a new tab with CLI X / model Y to discuss or develop") | Same workspace identity + a new readable `herdr.tab=<name>` (see below). |
-| Side by side in the current tab ("put it beside me") | Same workspace identity + the caller's existing `herdr.tab` value (auto-split; exact split direction and ratio are layout-managed). |
+| Side by side in the current tab ("put it beside me") | Same workspace identity + the caller's existing `herdr.tab` value (auto-split), or `hc-tui layout run --split <t> right` to choose the direction and ratio. |
 
 ## Open an agent in the same workspace
 
@@ -158,11 +180,12 @@ depends on `herdr-app` and saved layout documents).
 ## Focus and layout ownership
 
 Layout belongs to the person: never edit the `hc-tui` or `herdr-app` documents
-directly, and change placement only through labels (`herdr.title=<text>` sets
-the pane title; `herdr.seen=<n>` is written by hc-tui only).
+directly, and change placement only through the `layout` commands or labels
+(`herdr.title=<text>` sets the pane title; `herdr.seen=<n>` is written by hc-tui
+only).
 
 Do **not** move the person's focus unless they explicitly asked to switch to a
-terminal. External focus requests use the connected core's `hc-tui-focus`
+terminal; then use `hc-tui layout focus <t>`. External focus requests use the connected core's `hc-tui-focus`
 document (`docs/layout.md`): each request needs a fresh `id`, applies to every
 connected hc-tui viewer, and is dropped while locked or covered by an overlay.
 Prefer targeting an exact terminal address.

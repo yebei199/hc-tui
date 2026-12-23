@@ -157,22 +157,7 @@ impl App {
             return;
         };
         let machine = self.workspace_machine(workspace_id);
-        let raw_space = workspace_id
-            .strip_prefix("space:")
-            .and_then(|t| t.split_once(':'))
-            .and_then(|(len, raw)| {
-                (raw.len() == len.parse::<usize>().ok()?).then(|| raw.to_owned())
-            })
-            .unwrap_or_else(|| workspace_id.to_owned());
-        let proposal = crate::structure::Adoption {
-            machine,
-            space: raw_space,
-            tabs: Default::default(),
-            name: workspace.label.clone(),
-            custom_label: workspace.custom_label,
-            ..Default::default()
-        };
-        let key = crate::project::layout_key(proposal.machine.as_deref(), workspace_id);
+        let (key, proposal) = crate::placement::workspace_rename(machine, workspace);
         self.open_dialog(
             Target::Workspace { key, proposal },
             Body::Rename(Rename {

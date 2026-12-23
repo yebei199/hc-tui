@@ -50,6 +50,14 @@ pub(super) fn merge(
         return Err("Pane no longer exists".into());
     };
     let present = root.terminals();
+    // The client that made this edit shows the saved tree plus the members it
+    // lacks: they stay where that client shows them.
+    if let Some(shown) = &fallback
+        && shown.retain(&|id| present.iter().any(|p| p == id)).as_ref() == Some(&root)
+    {
+        root = shown.clone();
+    }
+    let present = root.terminals();
     let missing = fallback
         .map(|r| r.terminals())
         .unwrap_or_default()

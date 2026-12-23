@@ -1,6 +1,7 @@
 //! Command-line front end: `--session`, `--remote`, `--help`,
-//! `--version`, then the current-thread application over the resolved
-//! endpoint. Help and version answer before anything connects.
+//! `--version`, the headless `layout` commands, then the current-thread
+//! application over the resolved endpoint. Help and version answer before
+//! anything connects.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -26,6 +27,8 @@ pub enum Action {
     Skill,
     /// Run the client.
     Run(Options),
+    /// Run one headless layout command: the words after `layout`.
+    Layout(Options, Vec<String>),
 }
 
 /// Parsed run options.
@@ -67,6 +70,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Action, String> {
             other if other.starts_with("--remote=") => {
                 options.remote = Some(other["--remote=".len()..].into());
             }
+            "layout" => return Ok(Action::Layout(options, args.collect())),
             other => return Err(format!("unexpected argument '{other}'")),
         }
     }

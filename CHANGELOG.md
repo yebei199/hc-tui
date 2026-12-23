@@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
 
 ### Added
 
+- hc-tui only: `hc-tui layout show|run|rename|close|focus` are headless commands over the shared layout, so scripts and services can open a tab, workspace or split with its ratio, name things, close and focus panes, and read the whole tree as JSON without touching the layout document. They work inside hc terminals, with or without a running client, and never start a stopped local core (exit code 3). See [layout](docs/layout.md).
 - hc-tui only: `[ui.sidebar.agents] wrap_rows = true` (default `false`) continues an agent row that does not fit the sidebar on a second line under its first text token, then `…`, instead of cutting it at one line. Clicks, scrolling, tree connectors and the focused background follow the taller row; `compact_sidebar` keeps one line per agent.
 - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
 - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
@@ -20,6 +21,7 @@ All notable changes to hc-tui are documented here. The format follows
 
 ### Fixed
 
+- A terminal this client sizes now follows its pane when somebody else changes the layout: another client, `hc-tui layout`, or a neighbouring program that ends. Before, the terminal kept its old size under the "Terminal uses a different size" card until you typed. Terminals another client sizes are left alone.
 - Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
 - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
 - A floating pane, popup or peek stays open when the first tab or split made in a folder workspace gives its tab a new identity. It used to be closed, and its program ended.

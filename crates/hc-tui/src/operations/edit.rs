@@ -2,7 +2,7 @@
 // Derived from herdr src/layout.rs and src/client/shell/actions.rs (Apache-2.0).
 use crate::layout::NavDirection;
 use crate::structure::{Document, Tree};
-use ratatui::layout::{Direction, Rect};
+use ratatui::layout::Rect;
 use std::collections::BTreeSet;
 
 /// Explicit local intention carried by a confirmed shared-document write,
@@ -44,6 +44,8 @@ pub enum Change {
         target: String,
         terminal: String,
         vertical: bool,
+        /// The share `target` keeps.
+        ratio: f32,
         /// `keys.command` type="pane" splits then zooms, like the reference.
         zoomed: bool,
     },
@@ -108,6 +110,30 @@ impl Edit {
 
     pub fn apply(&self, document: &mut Document) -> Result<(), String> {
         self.apply_verified(document, &BTreeSet::new())
+    }
+
+    /// Place a new pane without moving what anyone looks at: the shared
+    /// focus, the active tab and an existing tab's own focus and zoom stay.
+    pub(super) fn apply_in_background(&self, document: &mut Document) -> Result<(), String> {
+        let (tab, space) = super::rebase::canonical(document, &self.tab, &self.space);
+        let focus = document.focus.clone();
+        let active = document.active.get(&space).cloned();
+        let before = document.tabs.get(&tab).cloned();
+        self.apply(document)?;
+        document.focus = focus;
+        match active {
+            Some(active) => document.active.insert(space, active),
+            None => document.active.remove(&space),
+        };
+        if !matches!(self.change, Change::NewTab { .. })
+            && let Some(now) = document.tabs.get_mut(&tab)
+        {
+            let before = before.unwrap_or_default();
+            now.focused = before.focused;
+            now.previous = before.previous;
+            now.zoomed = before.zoomed;
+        }
+        Ok(())
     }
 
     pub(super) fn apply_verified(
@@ -187,6 +213,20 @@ impl Edit {
                 return Err("Split topology changed; start the drag again".into());
             }
         }
+        if let Change::Split {
+            target,
+            terminal,
+            vertical,
+            ratio,
+            ..
+        } = &self.change
+        {
+            // Another client may have saved the new pane at the default place
+            // in the meantime; the split decides where it goes.
+            root = root
+                .beside(target, terminal, *vertical, *ratio)
+                .ok_or("Split target no longer exists")?;
+        }
         let tab = document.tabs.entry(self.tab.clone()).or_default();
         let (mut layout, mut ids) = root.layout(tab.focused.as_deref());
         let find = |terminal: &str| {
@@ -205,27 +245,8 @@ impl Edit {
                 }
             }
             Change::Split {
-                target,
-                terminal,
-                vertical,
-                zoomed,
+                terminal, zoomed, ..
             } => {
-                if find(terminal).is_none() {
-                    let target = find(target).ok_or("Split target no longer exists")?;
-                    let id = layout
-                        .split_pane(
-                            target,
-                            if *vertical {
-                                Direction::Vertical
-                            } else {
-                                Direction::Horizontal
-                            },
-                            0.5,
-                        )
-                        .ok_or("Split target no longer exists")?;
-                    ids.insert(id, terminal.clone());
-                    layout.focus_pane(id);
-                }
                 tab.zoomed = zoomed.then(|| terminal.clone());
                 focus = Some(terminal.clone());
             }
@@ -260,7 +281,8 @@ impl Edit {
                 };
                 focus = Some(terminal.clone());
             }
-            Change::Name(name) => tab.name = Some(name.clone()),
+            // An empty name takes the override away again.
+            Change::Name(name) => tab.name = (!name.is_empty()).then(|| name.clone()),
             Change::NewTab { terminal, name } => {
                 let (single, mapping) = Tree::pane(terminal).layout(Some(terminal));
                 layout = single;
@@ -374,7 +396,7 @@ pub fn tab_key(machine: Option<&str>, tab: &str) -> String {
     crate::project::layout_key(machine, tab)
 }
 
-pub(super) fn local_key(key: &str) -> Option<&str> {
+pub(crate) fn local_key(key: &str) -> Option<&str> {
     split_key(key).map(|(_, id)| id)
 }
 

@@ -483,6 +483,7 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
         target: "t1".into(),
         terminal: "t2".into(),
         vertical: false,
+        ratio: 0.5,
         zoomed: false,
     })
     .apply(&mut document)
@@ -491,6 +492,7 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
         target: "t1".into(),
         terminal: "t3".into(),
         vertical: true,
+        ratio: 0.5,
         zoomed: false,
     })
     .apply(&mut document)

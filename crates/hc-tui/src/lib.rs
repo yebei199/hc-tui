@@ -67,6 +67,8 @@ mod keybind_help;
 
 pub mod layout;
 
+pub mod layout_cli;
+
 pub mod nesting;
 
 pub mod operations;

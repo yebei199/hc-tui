@@ -193,8 +193,10 @@ async fn create_remote_workspace_registers_herdr_app_with_machine_routing() {
                 ..Default::default()
             }),
             report_created: false,
+            focus: true,
             register_herdr_app: true,
             only_if_empty: None,
+            started: None,
             order: vec![],
         }))))
         .unwrap();
@@ -265,8 +267,10 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
             promotion: None,
             space_adoption: None,
             report_created: false,
+            focus: true,
             register_herdr_app: true,
             only_if_empty: None,
+            started: None,
             order: vec![],
         }))))
         .unwrap();

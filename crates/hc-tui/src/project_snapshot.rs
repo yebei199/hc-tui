@@ -61,10 +61,24 @@ pub(super) fn structured_snapshot_from_spaces(
                 .terminals()
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
-            let mut root = stored
+            let saved = stored
                 .and_then(|l| l.root.as_ref())
-                .and_then(|r| r.retain(&|id| membership.contains(id)))
-                .unwrap_or_else(|| tab.root.clone());
+                .and_then(|r| r.retain(&|id| membership.contains(id)));
+            let placed = saved.as_ref().map(|r| r.terminals()).unwrap_or_default();
+            let mut root = saved.unwrap_or_else(|| tab.root.clone());
+            // A pane the document does not hold yet goes where its own
+            // label says, never to the default place first.
+            for id in tab.root.terminals() {
+                if !placed.contains(&id)
+                    && let Some(split) = term_by_id
+                        .get(id.as_str())
+                        .and_then(|term| crate::structure::Beside::of(term))
+                    && let Some(beside) =
+                        root.beside(&split.target, &id, split.vertical, split.ratio)
+                {
+                    root = beside;
+                }
+            }
             let present = root
                 .terminals()
                 .into_iter()
@@ -216,14 +230,8 @@ pub(super) fn structured_snapshot_from_spaces(
         // Adoptions now also override foreign (herdr-app) labels — that is
         // how rename works on app-owned workspaces.
         let adopted = own
-            .adoptions
-            .get(&layout_key(machine, workspace_id))
-            .or_else(|| {
-                own.adoptions.values().find(|a| {
-                    a.machine.as_deref() == machine
-                        && format!("space:{}:{}", a.space.len(), a.space) == *workspace_id
-                })
-            });
+            .adoption_of(machine, workspace_id)
+            .map(|(_, adoption)| adoption);
         let checkout = facts.and_then(repository::checkout);
         let worktree = checkout
             .as_ref()

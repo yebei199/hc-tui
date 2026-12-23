@@ -155,11 +155,11 @@ Zoom-hidden panes retain pinned current-tab observers; off-tab observers enter
 the bounded LRU, strictly observe-only. Each client tracks per-terminal PTY
 size ownership automatically without configuration: locally created terminals
 and terminals claimed through human input or `take control` resize seamlessly
-on outer window resizes, sidebar drags, and tab switches as long as no other
-client changed their size, while terminals owned by another client (or opened
-passively after startup, recovery, or remote layout updates) attach with
-`resumed: true`, suppress standalone `FOCUS(true)`, and stay passive until the
-user types or clicks to take control. A foreign size report drops local
+on outer window resizes, sidebar drags, tab switches and layout changes of
+another client or a headless command, as long as no other client changed their
+size. Terminals owned by another client (or opened passively after startup or
+recovery) attach with `resumed: true`, suppress standalone `FOCUS(true)`, and
+stay passive until the user types or clicks to take control. A foreign size report drops local
 ownership so an idle client never fights back on later window focus or resize.
 When an active viewer detaches, the remaining viewers restore their size
 automatically. If an authorized allocation change arrives during attach, the

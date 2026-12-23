@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 
 use hc_tui::cli::{Action, Options, SKILL, help_text, parse, run_options, upgrade, version_text};
+use hc_tui::layout_cli;
 use hc_tui::restart::exec_installed;
 
 fn main() -> ExitCode {
@@ -19,10 +20,30 @@ fn main() -> ExitCode {
         }
         Ok(Action::Upgrade) => upgrade(),
         Ok(Action::Run(options)) => run_client(&options),
+        Ok(Action::Layout(options, args)) => run_layout(&options, &args),
         Err(message) => {
             eprintln!("error: {message}");
             eprintln!("Try 'hc-tui --help' for more information.");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs one headless layout command.
+fn run_layout(options: &Options, args: &[String]) -> ExitCode {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt.block_on(layout_cli::main(
+            options,
+            args,
+            &hc_proto::endpoint::env_snapshot(),
+            &hc_proto::endpoint::Sys,
+        )),
+        Err(e) => {
+            eprintln!("error: runtime: {e}");
+            ExitCode::FAILURE
         }
     }
 }

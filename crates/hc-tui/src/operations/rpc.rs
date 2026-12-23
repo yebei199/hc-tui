@@ -225,7 +225,7 @@ pub(super) async fn run(
                 && !proposal.custom_label
                 && proposal.name.is_empty()
             {
-                let name = crate::app::creation::suggested_name(&terminal.cwd);
+                let name = crate::placement::suggested_name(&terminal.cwd);
                 proposal.name = if name.is_empty() {
                     "workspace".to_owned()
                 } else {
@@ -233,6 +233,7 @@ pub(super) async fn run(
                 };
             }
             let address = terminal.address.clone();
+            creation.report_started(&address);
             let cwd = terminal.cwd.clone();
             let mut edit = creation.edit.clone();
             match &mut edit.change {
@@ -253,16 +254,16 @@ pub(super) async fn run(
                     Ok(document)
                 }
             })
-            .await?;
+            .await
+            .map_err(|e| format!("{address} started, but its place was not saved: {e}"))?;
             written.local_effect = LocalLayoutEffect {
-                focus: Some(address.clone()),
-                claim_focus: true,
+                focus: creation.focus.then(|| address.clone()),
+                claim_focus: creation.focus,
                 geometry_changed: true,
                 ..Default::default()
             };
             written.created = creation.report_created.then_some(address.clone());
             if creation.register_herdr_app
-                && !creation.report_created
                 && let Some(tab_name) = tab_name
                 && let (Some(raw_space), Some(raw_tab)) = (raw_space_label, raw_tab_label)
             {
@@ -427,7 +428,11 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
 
 /// Store the place of the terminal a creation started. `edit` names it.
 fn place(document: &mut Document, creation: &Creation, edit: &Edit) -> Result<(), String> {
-    edit.apply(document)?;
+    if creation.focus {
+        edit.apply(document)?;
+    } else {
+        edit.apply_in_background(document)?;
+    }
     super::default_workspace::release(document, &edit.space);
     if let Some(proposal) = &creation.space_adoption {
         document

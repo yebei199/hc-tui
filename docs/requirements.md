@@ -116,11 +116,11 @@ Unofficial. Not affiliated with or endorsed by the Herdr project.
 - **Size ownership follows hc's rules:**
   - the focused pane attaches as the active viewer;
   - visible background panes hold size leases, with no human input or focus claims;
-  - transport recovery, remotely induced shared-layout updates, and viewing terminals not currently
+  - transport recovery and viewing terminals not currently
     owned by this client stay passive (`resumed: true`, warm-VT eligible on fresh switches,
     suppressing standalone `FOCUS(true)`), including visible size holders; locally created terminals
     and terminals claimed by human input or explicit take-control resize seamlessly while this
-    client owns their size;
+    client owns their size, also when another client changed the shared layout;
     real tab entry, focus or allocation changes may reclaim size;
   - off-tab recent panes display through `observe` wires and keep the size lease they had while visible, so a program
     isn't resized when you switch away and back (user decision, 2026-11-09); peek panes stay strictly `observe`; the worker popup is interactive;

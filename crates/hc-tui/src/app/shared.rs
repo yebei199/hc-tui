@@ -242,30 +242,11 @@ impl App {
     /// Every terminal's incarnation (`created_ms`), for an edit to tell a
     /// replacement from the terminal a closed marker names.
     pub(super) fn incarnations(&self) -> std::collections::BTreeMap<String, u64> {
-        self.view
-            .inventory
-            .terminals()
-            .iter()
-            .map(|(id, t)| (id.clone(), t.created_ms))
-            .collect()
+        self.layout_read().incarnations()
     }
 
     pub(super) fn layout_edit(&self, change: Change) -> Option<Edit> {
-        let snapshot = &self.projection.snapshot;
-        let tab = snapshot.focused_tab_id.as_ref()?;
-        let space = snapshot.focused_workspace_id.as_ref()?;
-        let machine = self
-            .focused
-            .as_deref()
-            .and_then(|s| s.split_once('/').map(|(m, _)| m));
-        Some(Edit {
-            tab: crate::project::layout_key(machine, tab),
-            space: crate::project::layout_key(machine, space),
-            fallback: self.projection.layouts.get(tab)?.root.clone()?,
-            incarnations: self.incarnations(),
-            occupied: crate::placement::occupied_tabs(&self.view),
-            change,
-        })
+        self.layout_read().layout_edit(change)
     }
 
     pub(super) fn edit_layout(&mut self, change: Change) {

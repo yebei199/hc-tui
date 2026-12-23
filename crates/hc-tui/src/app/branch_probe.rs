@@ -14,7 +14,7 @@
 
 use super::branch_probe_worker::spawn_worker;
 use super::*;
-use crate::chrome::snapshot::ClientShellPane;
+use crate::chrome::snapshot::{ClientShellPane, ClientShellSnapshot};
 use crate::workspace_branch::{self, Answer, Check};
 use hc_proto::watch::{Link, OpenRpc};
 use std::collections::{BTreeSet, HashMap};
@@ -236,71 +236,87 @@ impl App {
             return false;
         }
         let mut changed = false;
-        let selected = self.focused.as_deref();
         for endpoint in &mut self.projection.endpoints {
             let endpoint_id = match &endpoint.endpoint_id {
-                crate::chrome::snapshot::ClientEndpointId::Local => String::new(),
-                crate::chrome::snapshot::ClientEndpointId::Remote(name) => name.clone(),
+                crate::chrome::snapshot::ClientEndpointId::Local => "",
+                crate::chrome::snapshot::ClientEndpointId::Remote(name) => name.as_str(),
             };
             let Some(snapshot) = endpoint.snapshot.as_deref_mut() else {
                 continue;
             };
-            for workspace in &mut snapshot.workspaces {
-                if core_facts(&self.view, &snapshot.panes, &workspace.workspace_id) {
-                    continue;
-                }
-                let members: Vec<&str> = snapshot
-                    .panes
-                    .iter()
-                    .filter(|pane| pane.workspace_id == workspace.workspace_id)
-                    .map(|pane| pane.pane_id.as_str())
-                    .collect();
-                let answered = |id: &&str| self.branch.answers.contains_key(*id);
-                let pick = selected
-                    .filter(|id| members.contains(id))
-                    .filter(answered)
-                    .or_else(|| members.iter().copied().find(answered));
-                let answer = pick.and_then(|id| self.branch.answers.get(id));
-                let branch = answer
-                    .and_then(|answer| answer.branch.as_deref())
-                    .map(crate::sidebar::clean);
-                if workspace.branch != branch {
-                    workspace.branch = branch;
-                    changed = true;
-                }
-                let ahead_behind = answer.and_then(|answer| answer.ahead_behind);
-                if workspace.git_ahead_behind != ahead_behind {
-                    workspace.git_ahead_behind = ahead_behind;
-                    changed = true;
-                }
-                let worktree = pick.zip(answer).and_then(|(pane_id, answer)| {
-                    let wt = answer.worktree.as_ref()?;
-                    let machine = crate::project::machine_of(pane_id).unwrap_or("");
-                    Some(crate::chrome::snapshot::ClientShellWorktree {
-                        key: format!(
-                            "git:{}:{}:{}:{}:{}:{}",
-                            endpoint_id.len(),
-                            endpoint_id,
-                            machine.len(),
-                            machine,
-                            wt.common_dir.len(),
-                            wt.common_dir,
-                        ),
-                        label: wt.repo_name.clone(),
-                        is_linked_worktree: wt.is_linked_worktree,
-                    })
-                });
-                if workspace.worktree != worktree {
-                    workspace.worktree = worktree;
-                    changed = true;
-                }
-            }
+            changed |= overlay_answers(
+                &self.view,
+                (endpoint_id, snapshot),
+                self.focused.as_deref(),
+                &self.branch.answers,
+            );
         }
         if changed {
             self.presentation.refresh_active(&mut self.projection);
         }
         changed
     }
+}
+
+/// One endpoint's part of the overlay, on its own snapshot.
+pub(crate) fn overlay_answers(
+    view: &View,
+    (endpoint_id, snapshot): (&str, &mut ClientShellSnapshot),
+    selected: Option<&str>,
+    answers: &HashMap<String, Answer>,
+) -> bool {
+    let mut changed = false;
+    for workspace in &mut snapshot.workspaces {
+        if core_facts(view, &snapshot.panes, &workspace.workspace_id) {
+            continue;
+        }
+        let members: Vec<&str> = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.workspace_id == workspace.workspace_id)
+            .map(|pane| pane.pane_id.as_str())
+            .collect();
+        let answered = |id: &&str| answers.contains_key(*id);
+        let pick = selected
+            .filter(|id| members.contains(id))
+            .filter(answered)
+            .or_else(|| members.iter().copied().find(answered));
+        let answer = pick.and_then(|id| answers.get(id));
+        let branch = answer
+            .and_then(|answer| answer.branch.as_deref())
+            .map(crate::sidebar::clean);
+        if workspace.branch != branch {
+            workspace.branch = branch;
+            changed = true;
+        }
+        let ahead_behind = answer.and_then(|answer| answer.ahead_behind);
+        if workspace.git_ahead_behind != ahead_behind {
+            workspace.git_ahead_behind = ahead_behind;
+            changed = true;
+        }
+        let worktree = pick.zip(answer).and_then(|(pane_id, answer)| {
+            let wt = answer.worktree.as_ref()?;
+            let machine = crate::project::machine_of(pane_id).unwrap_or("");
+            Some(crate::chrome::snapshot::ClientShellWorktree {
+                key: format!(
+                    "git:{}:{}:{}:{}:{}:{}",
+                    endpoint_id.len(),
+                    endpoint_id,
+                    machine.len(),
+                    machine,
+                    wt.common_dir.len(),
+                    wt.common_dir,
+                ),
+                label: wt.repo_name.clone(),
+                is_linked_worktree: wt.is_linked_worktree,
+            })
+        });
+        if workspace.worktree != worktree {
+            workspace.worktree = worktree;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Whether any member terminal of the workspace carries the core's

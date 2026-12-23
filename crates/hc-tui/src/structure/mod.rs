@@ -1,10 +1,12 @@
 //! Read-only structure mapping and hc-tui's separate versioned layout.
 // Derived from herdr-app src/mirror.rs and src/layout.rs (Apache-2.0).
 
+mod beside;
 mod reader;
 mod tree;
 pub(crate) mod workers;
 
+pub(crate) use beside::{BESIDE_LABEL, Beside};
 #[cfg(test)]
 pub(crate) use reader::is_app_space_id;
 pub(crate) use reader::is_opaque_id;
@@ -119,6 +121,24 @@ impl Document {
         Ok(document)
     }
 
+    /// The adoption that names a workspace: the one under the workspace's own
+    /// key, where a rename writes, else the promotion that gave the workspace
+    /// its identity.
+    pub(crate) fn adoption_of(
+        &self,
+        machine: Option<&str>,
+        workspace_id: &str,
+    ) -> Option<(&String, &Adoption)> {
+        self.adoptions
+            .get_key_value(&crate::project::layout_key(machine, workspace_id))
+            .or_else(|| {
+                self.adoptions.iter().find(|(_, a)| {
+                    a.machine.as_deref() == machine
+                        && format!("space:{}:{}", a.space.len(), a.space) == workspace_id
+                })
+            })
+    }
+
     /// The layout key an adoption gave the tab stored under `key` before.
     pub(crate) fn adopted_tab(&self, key: &str) -> Option<String> {
         self.adoptions.values().find_map(|adoption| {
@@ -126,6 +146,27 @@ impl Document {
             let id = format!("space:{}:{space}/tab:{}:{tab}", space.len(), tab.len());
             Some(crate::project::layout_key(adoption.machine.as_deref(), &id))
         })
+    }
+
+    /// Give a workspace its automatic name back. An adoption without tabs
+    /// was made by a rename alone and goes away with the name; one that
+    /// holds tab identities stays.
+    pub(crate) fn clear_workspace_name(&mut self, machine: Option<&str>, workspace_id: &str) {
+        while let Some(key) = self
+            .adoption_of(machine, workspace_id)
+            .map(|(key, _)| key.clone())
+        {
+            if let Some(adoption) = self
+                .adoptions
+                .get_mut(&key)
+                .filter(|adoption| !adoption.tabs.is_empty())
+            {
+                adoption.name.clear();
+                adoption.custom_label = false;
+                return;
+            }
+            self.adoptions.remove(&key);
+        }
     }
 }
 

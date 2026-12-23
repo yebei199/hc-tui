@@ -5,6 +5,26 @@ use super::*;
 use hc_proto::{client::Client, terminal::TerminalParams};
 use serde_json::json;
 
+/// Name a workspace; an empty name gives it the automatic one back.
+fn rename_space(
+    document: &mut Document,
+    key: &str,
+    proposal: &crate::structure::Adoption,
+) -> Result<(), String> {
+    if proposal.name.is_empty() {
+        let workspace = edit::local_key(key).ok_or("Invalid workspace identity")?;
+        document.clear_workspace_name(proposal.machine.as_deref(), workspace);
+        return Ok(());
+    }
+    let chosen = document
+        .adoptions
+        .entry(key.to_owned())
+        .or_insert_with(|| proposal.clone());
+    chosen.name.clone_from(&proposal.name);
+    chosen.custom_label = proposal.custom_label;
+    Ok(())
+}
+
 pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcome, String> {
     match action {
         Action::RenamePane {
@@ -31,17 +51,11 @@ pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcom
                 .map_err(|e| e.to_string())?;
             Ok(Outcome::Done)
         }
-        Action::RenameSpace { key, proposal } => update(client, |document| {
-            let chosen = document
-                .adoptions
-                .entry(key.clone())
-                .or_insert_with(|| proposal.clone());
-            chosen.name = proposal.name.clone();
-            chosen.custom_label = proposal.custom_label;
-            Ok(())
-        })
-        .await
-        .map(|w| Outcome::Written(Box::new(w))),
+        Action::RenameSpace { key, proposal } => {
+            update(client, |document| rename_space(document, &key, &proposal))
+                .await
+                .map(|w| Outcome::Written(Box::new(w)))
+        }
         Action::MoveSpaces(moved) => update(client, |document| {
             moved.apply(document);
             Ok(())
