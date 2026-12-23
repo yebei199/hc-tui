@@ -334,8 +334,8 @@ impl App {
     /// pane the app owns — focused, cached observer, popup, peek, float,
     /// size lease — is born here so no site can forget them.
     ///
-    /// Inline images are off: popups, floats and size leases never draw
-    /// them, so their programs must not be told images work.
+    /// Inline images are off: peeks and size leases never draw them, so
+    /// their programs must not be told images work.
     pub(crate) fn new_pane(&self) -> pane::Pane {
         let mut pane = pane::Pane::new(self.pane_tx.clone(), self.open_attach.clone());
         pane.set_host_facts(self.host_facts.clone());
@@ -344,10 +344,10 @@ impl App {
         pane
     }
 
-    /// A pane that sits in the tiled layout, where inline images are drawn:
-    /// it advertises image support only when the app would also emit it —
-    /// the setting and a positive host probe.
-    pub(crate) fn new_tiled_pane(&self) -> pane::Pane {
+    /// A pane whose inline images are drawn — tiled, or shown in a popup or
+    /// float: it advertises image support only when the app would also emit
+    /// it — the setting and a positive host probe.
+    pub(crate) fn new_image_pane(&self) -> pane::Pane {
         let mut pane = self.new_pane();
         pane.set_kitty_graphics(self.host_graphics_enabled());
         pane

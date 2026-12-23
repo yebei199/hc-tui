@@ -284,7 +284,7 @@ impl App {
             }
             return;
         }
-        let mut pane = self.new_pane();
+        let mut pane = self.new_image_pane();
         let area = self.popup_geometry_area(false);
         if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
             popup_fit(&mut pane, geometry);
@@ -855,14 +855,15 @@ impl App {
                 dim_backdrop(buf, &self.shell.palette, None);
             }
         }
-        // Popup terminals never draw images, so the frame is a plain
-        // cover — no content scope (`cover_popup_start`) applies.
-        crate::chrome::popup_frame::cover_popup(
+        // Starts the popup's content scope: its own images show inside the
+        // frame that crops the panes' images behind it.
+        crate::chrome::popup_frame::cover_popup_start(
             occlusion,
             geometry.outer,
             geometry_area,
             &self.shell,
         );
+        let show_images = self.host_graphics_enabled();
         let border_fg = self.float_border_color(persistent);
         let frame_geom = PopupGeometry {
             outer: geometry.outer,
@@ -922,6 +923,14 @@ impl App {
         }
         let popup_terminal = popup.terminal.clone();
         let scroll = popup.pane.vt_ref().and_then(vt_scroll_metrics);
+        if show_images && let Some(vt) = popup.pane.vt_ref() {
+            crate::kitty_graphics::collect_popup(
+                &mut self.graphics_frame,
+                &popup_terminal,
+                surface,
+                vt,
+            );
+        }
         self.hit_map.popup = Some(crate::chrome::render::PaneHit {
             rect: geometry.outer,
             inner_rect: if persistent { surface } else { inner },
@@ -930,6 +939,15 @@ impl App {
             pane_id: popup_terminal.clone(),
         });
         if persistent {
+            if let Some(selection) = self
+                .selection
+                .as_ref()
+                .filter(|selection| selection.pane_id == popup_terminal)
+            {
+                for rect in selection.visible_rects(surface, scroll) {
+                    occlusion.cover(rect);
+                }
+            }
             crate::chrome::selection_highlight::render_selection_highlight(
                 self.selection.as_ref(),
                 buf,
@@ -940,7 +958,7 @@ impl App {
                 &self.host_facts.theme,
             );
         } else {
-            self.render_popup_selection(buf, inner);
+            self.render_popup_selection(buf, inner, occlusion);
         }
         self.draw_worker_titlebar(buf, geometry.frame);
         // The returned wish is surface-relative; shift into frame cells.

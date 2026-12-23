@@ -375,11 +375,12 @@ impl App {
 
     /// The reference's `render_popup_selection`: paint the selection
     /// highlight style over the clipped cells inside the popup's inner
-    /// rect.
+    /// rect, and crop the popup's images around them.
     pub(super) fn render_popup_selection(
         &mut self,
         buf: &mut ratatui::buffer::Buffer,
         inner: Rect,
+        occlusion: &mut crate::kitty_graphics::Occlusion,
     ) {
         let Some(selection) = self
             .popup_selection
@@ -404,6 +405,9 @@ impl App {
             &self.shell.palette,
             &self.host_facts.theme,
         );
+        for rect in clipped.visible_rects(inner, None) {
+            occlusion.cover(rect);
+        }
         for y in 0..inner.height {
             for x in 0..inner.width {
                 if clipped.contains(y, x, None) {

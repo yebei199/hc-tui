@@ -60,7 +60,7 @@ fn param(chunk: &str, key: &str) -> Option<u32> {
 }
 
 /// Cells the frame's placements cover, summed over every `a=p` command.
-fn placed_cells(out: &str) -> u32 {
+pub(super) fn placed_cells(out: &str) -> u32 {
     out.split("\x1b_G")
         .filter(|chunk| chunk.starts_with("a=p,"))
         .map(|chunk| param(chunk, "c=").unwrap_or(1) * param(chunk, "r=").unwrap_or(1))

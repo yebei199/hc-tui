@@ -252,7 +252,7 @@ async fn per_client_focus_bootstraps_once_passively_then_ignores_remote_focus() 
 
     // External `hc-tui-focus` requests still focus locally, and keep warm VT
     // reuse (`history: 0`) while opening unowned `t2` passively.
-    let mut obs = app.new_tiled_pane();
+    let mut obs = app.new_image_pane();
     obs.want(Some(Spec {
         terminal: "t2".into(),
         role: Role::Observe,

@@ -14,7 +14,8 @@ impl App {
     /// scrollback pages, so this runs when a pane is hidden or a hidden pane's
     /// images changed, never per frame or per output byte.
     ///
-    /// Only cached observers count: floats and size leases never store any.
+    /// Only cached observers count: a hidden float gives up its images when
+    /// it is parked, and a size lease never stores any.
     pub(super) fn trim_hidden_images(&mut self) {
         let mut hidden: Vec<_> = self
             .observers

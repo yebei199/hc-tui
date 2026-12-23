@@ -129,7 +129,7 @@ fn probe_positive(app: &mut App) {
 async fn reload_turns_images_on_and_off_for_the_open_panes() {
     let mut app = app();
     probe_positive(&mut app);
-    app.observers.insert("o1".into(), app.new_tiled_pane());
+    app.observers.insert("o1".into(), app.new_image_pane());
     let _root = config(&mut app, "[terminal]\nkitty_graphics = true\n");
     reload(&mut app);
     assert_eq!(images_on(&app), (true, true));
@@ -167,17 +167,17 @@ async fn turning_images_on_after_an_unsupported_probe_shows_the_notice_once() {
 }
 
 #[tokio::test]
-async fn only_panes_in_the_layout_tell_programs_images_work() {
-    // Popups, floats and size leases never draw images, so the panes
-    // `new_pane` builds must answer as a terminal without image support.
+async fn only_panes_that_draw_images_tell_programs_images_work() {
+    // Peeks and size leases never draw images, so the panes `new_pane`
+    // builds must answer as a terminal without image support.
     let mut app = app();
     app.shell.kitty_graphics = true;
     assert!(!app.new_pane().kitty_graphics_enabled());
-    // Even a tiled pane answers no image support while the probe is
+    // Even a tiled pane or popup answers no image support while the probe is
     // unresolved or negative: emission and advertising are one gate.
-    assert!(!app.new_tiled_pane().kitty_graphics_enabled());
+    assert!(!app.new_image_pane().kitty_graphics_enabled());
     probe_positive(&mut app);
-    assert!(app.new_tiled_pane().kitty_graphics_enabled());
+    assert!(app.new_image_pane().kitty_graphics_enabled());
 }
 
 #[tokio::test]

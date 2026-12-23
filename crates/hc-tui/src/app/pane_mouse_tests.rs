@@ -119,3 +119,6 @@ mod graphics;
 
 #[path = "kitty_occlusion_tests.rs"]
 mod kitty_occlusion;
+
+#[path = "float_graphics_tests.rs"]
+mod float_graphics;

@@ -257,7 +257,7 @@ async fn post_drift_preserves_multipane_scrollback_and_clean_detach() {
     }
     app.pane.install_vt(vt1);
 
-    let mut obs2 = app.new_tiled_pane();
+    let mut obs2 = app.new_image_pane();
     obs2.want(Some(Spec {
         terminal: "t2".into(),
         role: Role::Observe,

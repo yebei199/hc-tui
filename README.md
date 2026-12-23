@@ -131,7 +131,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
   <tr>
     <td width="50%" valign="top">
       <h3>Inline Kitty Graphics &amp; Overlay Cropping</h3>
-      <p>Auto-enabled on Kitty-compatible terminals (Ghostty, kitty) after the startup capability probe (opt out with <code>[terminal] kitty_graphics = false</code>) to display <code>kitten icat</code> and agent-generated pictures right inside local or remote tiled panes.</p>
+      <p>Auto-enabled on Kitty-compatible terminals (Ghostty, kitty) after the startup capability probe (opt out with <code>[terminal] kitty_graphics = false</code>) to display <code>kitten icat</code> and agent-generated pictures right inside local or remote panes, popups and floats.</p>
       <ul>
         <li><strong>Seamless overlay cropping &amp; alt-screen replay:</strong> inline images crop cleanly around popups, peeks, floats, menus, dialogs, Quick Preview, toasts, and selections without re-uploading pixels, and survive tab switches in full-screen apps (such as Neovim with <code>snacks.nvim</code>).</li>
         <li>Automatic zlib upload compression (<code>o=z</code>), SHA-256 content deduplication, and a bounded 64 MiB / 16-image off-screen LRU cache.</li>
