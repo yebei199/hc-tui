@@ -16,6 +16,12 @@ hc-tui {}
 Terminal UI for herdr-core (hc) — shared layout and terminal client.
 
 Usage: hc-tui [OPTIONS]
+       hc-tui [OPTIONS] layout <COMMAND>
+
+Commands:
+  layout                 Headless commands for scripts: show the workspaces,
+                         tabs and splits, run a program in a new pane, rename,
+                         close, focus (`hc-tui layout --help`)
 
 Options:
       --session <NAME>   Use session NAME (default: $HC_SESSION or \"default\")

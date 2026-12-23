@@ -108,6 +108,29 @@ async fn serve_until(
     }
 }
 
+/// This client has just created `terminal`: it takes the focus and the size.
+fn create_locally(app: &mut App, terminal: &str) {
+    app.sizing.record_written(
+        1,
+        "id-host-a".into(),
+        LocalLayoutEffect {
+            focus: Some(terminal.into()),
+            claim_focus: true,
+            geometry_changed: true,
+            ..Default::default()
+        },
+    );
+    app.reconcile_published_view();
+}
+
+/// `core` finishes the first screen of the focused pane.
+async fn first_paint(app: &mut App, core: &mut testcore::FakeCore) {
+    core.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
+    while !app.pane.has_fresh_paint() {
+        drive_one(app).await;
+    }
+}
+
 async fn drain_events(app: &mut App) {
     tokio::task::yield_now().await;
     while let Ok(ev) = app.pane_rx.try_recv() {
@@ -453,24 +476,11 @@ async fn single_client_owned_tab_resizes_after_switch_while_foreign_offtab_chang
     let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
 
     // Local creation claims `t1` immediately and records ownership.
-    app.sizing.record_written(
-        1,
-        "id-host-a".into(),
-        LocalLayoutEffect {
-            focus: Some("t1".into()),
-            claim_focus: true,
-            geometry_changed: true,
-            ..Default::default()
-        },
-    );
-    app.reconcile_published_view();
+    create_locally(&mut app, "t1");
     assert_eq!(app.focused.as_deref(), Some("t1"));
     let (mut t1_core, t1_params) = serve_until(&mut requests, &app, "t1", false).await;
     assert!(!t1_params.resumed, "locally created terminal claims size");
-    t1_core.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
-    while !app.pane.has_fresh_paint() {
-        drive_one(&mut app).await;
-    }
+    first_paint(&mut app, &mut t1_core).await;
     draw_now(&mut app, &mut term);
     let (mut t1_lease, t1_lease_params) = serve_until(&mut requests, &app, "t1", false).await;
     assert!(

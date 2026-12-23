@@ -110,6 +110,7 @@ async fn stale_split_placement_is_rejected_before_terminal_run() {
         target: "t1".into(),
         terminal: String::new(),
         vertical: false,
+        ratio: 0.5,
         zoomed: false,
     });
     let key = mutation.tab.clone();
@@ -126,8 +127,10 @@ async fn stale_split_placement_is_rejected_before_terminal_run() {
             promotion: None,
             space_adoption: None,
             report_created: false,
+            focus: true,
             register_herdr_app: false,
             only_if_empty: None,
+            started: None,
             order: vec![],
         }))))
         .unwrap();
@@ -169,6 +172,7 @@ fn older_fallback_cannot_resurrect_a_newer_closed_incarnation() {
         target: "t2".into(),
         terminal: "t4".into(),
         vertical: false,
+        ratio: 0.5,
         zoomed: false,
     };
     assert!(mutation.apply(&mut document).is_err());

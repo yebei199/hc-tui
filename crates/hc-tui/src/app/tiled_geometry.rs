@@ -63,20 +63,14 @@ impl App {
         self.sizing
             .sync_ownership(&self.pane, &self.size_leases, &self.view);
         for info in infos {
-            let tile_inner = crate::chrome::panes::pane_inner_rect(info.rect, info.borders);
             let inner = self
                 .displayed_pane(&info.id)
                 .map(|pane| pane_geometry::inner_for(pane, &info, self.shell.pane_scrollbars).0)
-                .unwrap_or(tile_inner);
+                .unwrap_or_else(|| crate::chrome::panes::pane_inner_rect(info.rect, info.borders));
             let (cols, rows) = (inner.width.max(1), inner.height.max(1));
-            let tile_grid = (tile_inner.width.max(1), tile_inner.height.max(1));
-            let (alloc_intent, lease_open_intent) = self.sizing.tiled_pane_intent(
-                &info.id,
-                (cols, rows),
-                tile_grid,
-                settling,
-                &self.view,
-            );
+            let (alloc_intent, lease_open_intent) =
+                self.sizing
+                    .tiled_pane_intent(&info.id, (cols, rows), settling, &self.view);
             if info.is_focused && !settling {
                 self.pane.allocate(cols, rows, alloc_intent);
             }

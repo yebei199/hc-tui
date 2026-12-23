@@ -38,7 +38,7 @@ open during some move on its machine and one for each promotion, with no upper
 bound; ids without a workspace are ignored for display.
 
 A program that ends by itself leaves its pane in the stored tree. The next edit
-or creation removes it in the same write.
+or creation, from the UI or a headless command, removes it in the same write.
 It asks the core about every stored pane its client does not know, the edited
 tab first, for at most half a second per attempt, and removes only those the
 core reports as removed: a core never gives a terminal number out twice, so they
@@ -93,6 +93,65 @@ does nothing until a request with a new `id` arrives:
   when it switches to a different core, becomes the baseline and is not applied.
   The last applied `id` survives reconnects to the same core.
 
+**Headless commands (hc-tui only).** `hc-tui [--session S] [--remote T] layout
+<command>` reads and changes the layout for other programs, which never have to
+parse or write the `hc-tui` document. The commands need no terminal, so they
+run inside hc terminals and in services; the nesting check is for the UI only.
+They work with and without a running hc-tui, and running clients pick the
+change up. `<t>` is a terminal address, such as `$HC_TERMINAL_ID`.
+
+| Command | Does | Prints |
+|---|---|---|
+| `show` | nothing | the layout, below |
+| `run --split <t> right\|down [--ratio R]` | a new pane beside `<t>`, which keeps the share `R` (default 0.5) | `{"terminal":"t9","space":"...","tab":"..."}` |
+| `run --tab <t> [--name N]` | a new tab in the workspace of `<t>` | the same |
+| `run --space [--name N]` | a new workspace | the same |
+| `rename --tab\|--space <t> <name>` | names the tab or workspace that holds `<t>`; an empty name restores the automatic one | `{"terminal":"<t>"}` |
+| `close <t>` | ends the terminal and takes it out of its tab, like closing the pane | the same |
+| `focus <t>` | every connected hc-tui shows `<t>`: the focus request above, plus the shared focus a client started later restores | the same |
+
+`run` also takes `--cwd D`, `--title T` (the pane's name, `herdr.title`),
+`--env K=V` (repeatable), `--focus` and `-- <program> [args]`; without a program
+the default shell starts. The folder defaults to where `<t>` works now, and for
+`--space` to the caller's own (home with `--remote`). The terminal is labelled
+and kept like one made in the UI. Without `--focus` nobody's focus, active tab or
+zoom moves. A worker without a tab counts as part of its parent's workspace for
+`--tab` and `rename --space`.
+
+`show` prints what the sidebar of a running client lists for the core's own
+machine, in its order. Terminals of other machines are left out, and so are popups,
+hc-tui's floating panes and workers without a tab, which are no panes of a tab. The other
+commands accept a `machine/t7` address. `TREE` is one pane or a split:
+
+```json
+{"focus": "t7", "spaces": [{"id": "...", "name": "acme-shop", "folder": "/home/user/acme-shop",
+  "tabs": [{"id": "...", "name": null, "active": true, "zoomed": null, "root": TREE}]}]}
+{"terminal": "t7"}
+{"split": "right", "ratio": 0.5, "first": TREE, "second": TREE}
+```
+
+`ratio` is the share of `first`. A tab's `name` is null while it is automatic;
+`focus` is the shared one a new client starts with, or null.
+
+- **Failure:** `{"error":{"kind":"...","message":"..."}}` on stderr and exit code 1.
+  Kinds: `usage`, `not_found` (`<t>` is gone or is no pane), `unavailable` (the core
+  cannot be reached), `timeout`, `failed`. When `run` started the program and
+  failed after that, for example because its place could not be saved, the object also has
+  `"terminal":"t9"`: the program runs, so do not start it again.
+- **A stopped core is not started:** kind `core_stopped`, exit code 3. On a local
+  socket a missing file and a refused connection both mean that no core listens; a
+  core that is up but silent is a `timeout`. With `--remote` the far side runs `hc
+  connect`, which starts a stopped core there, as `hc` itself does; hc-tui cannot
+  prevent that.
+- **Bounds:** 4 seconds to connect and read (15 with `--remote`), then 5 for the
+  change. A start whose answer is lost is reported and never repeated, because the
+  program may be running. A terminal that closes itself ends the command with it.
+- **Placement:** the core announces a new terminal before its place can be stored.
+  Until then the terminal itself carries the split in the label `hc-tui.beside`
+  (`t7 down 0.93`), so every client draws it beside its target from the first frame,
+  and an edit another client saves in that moment keeps it there. The document write
+  that follows puts it beside the target whatever was saved, then the label goes.
+
 A floating pane, popup or peek stays with its tab when that agreement renames
 the tab. A client follows the tab's terminals, whichever id they are shown under;
 one started later resolves the id in the float's `hc-tui.owner-tab` label through the
@@ -137,11 +196,11 @@ startup, then keeps its own independent focus while sharing workspace, tab,
 split, order, and zoom structure. The terminals arrive before the document, so
 the first frame waits up to 50 ms for it. After that the first pane shows, and the
 shared focus replaces it when the document comes, unless the user typed, clicked or
-moved by then. Size ownership is tracked
-per terminal automatically: locally created or claimed terminals resize
-seamlessly, while unowned terminals, transport recoveries, and remote layout
-updates stay passive (`resumed: true`, suppressing standalone `FOCUS(true)`)
-until the user types or clicks to take control. Already forwarded held-key
+moved by then. Size ownership is tracked per terminal automatically: a locally
+created or claimed terminal follows its pane, whoever changed the layout: this
+client, another one, a headless command or a neighbour that ended. Terminals sized by
+another client and transport recoveries stay passive (`resumed: true`,
+suppressing standalone `FOCUS(true)`) until the user types or clicks to take control. Already forwarded held-key
 releases can still drain on their original parked input wire. See
 [parity](parity.md) for appearance limitations and the client-local
 acknowledgement/older-stream stall race.

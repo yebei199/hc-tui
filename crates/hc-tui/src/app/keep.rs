@@ -1,7 +1,7 @@
 //! Adopting a terminal into a tab of a space.
 use super::creation::raw_id;
 use super::*;
-use crate::operations::{Action, Change, Creation, Edit, Promotion};
+use crate::operations::{Action, Creation, Promotion};
 
 impl App {
     /// Adopt `terminal` into a fresh tab: the layout CAS plus
@@ -60,20 +60,6 @@ impl App {
             .map(Box::new);
         self.submit_keep(creation, (terminal, created_ms), promotion);
         Ok(())
-    }
-
-    /// An edit that opens a new tab, built from nothing but the terminals'
-    /// incarnations: the placeholder fallback is replaced by the new tab's
-    /// layout when the edit applies, and the caller sets the tab and space.
-    pub(super) fn new_tab_edit(&self, change: Change) -> Edit {
-        Edit {
-            tab: String::new(),
-            space: String::new(),
-            fallback: crate::structure::Tree::pane("pending-created-terminal"),
-            incarnations: self.incarnations(),
-            occupied: crate::placement::occupied_tabs(&self.view),
-            change,
-        }
     }
 
     /// Submit the keep `creation` describes for `terminal`: the creation's

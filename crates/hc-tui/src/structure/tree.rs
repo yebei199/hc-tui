@@ -88,6 +88,37 @@ impl Tree {
         }
     }
 
+    /// `terminal` in a new split with `target`: `target` keeps `ratio` of the
+    /// place it has now, `terminal` gets the rest and leaves any other place
+    /// it had. `None` when `target` is not in the tree.
+    pub fn beside(&self, target: &str, terminal: &str, vertical: bool, ratio: f32) -> Option<Self> {
+        let rest = self.retain(&|id| id != terminal)?;
+        rest.terminals()
+            .iter()
+            .any(|id| id == target)
+            .then(|| rest.split_leaf(target, terminal, vertical, ratio))
+    }
+
+    fn split_leaf(&self, target: &str, terminal: &str, vertical: bool, ratio: f32) -> Self {
+        match self {
+            Self::Pane { terminal: id } if id == target => {
+                Self::split(self.clone(), Self::pane(terminal), vertical, ratio)
+            }
+            Self::Pane { .. } => self.clone(),
+            Self::Split {
+                vertical: direction,
+                ratio: share,
+                first,
+                second,
+            } => Self::split(
+                first.split_leaf(target, terminal, vertical, ratio),
+                second.split_leaf(target, terminal, vertical, ratio),
+                *direction,
+                *share,
+            ),
+        }
+    }
+
     pub fn balanced(terminals: &[String], vertical: bool) -> Option<Self> {
         match terminals {
             [] => None,

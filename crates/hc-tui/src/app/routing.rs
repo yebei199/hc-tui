@@ -27,20 +27,8 @@ impl App {
         // Normal mode: the pane follows `focused`; if it vanished,
         // fall back to the projection's first pane (navigation order).
         if self.mode == Mode::Normal && self.focused.is_none() && !self.awaits_shared_focus() {
-            let fallback = self
-                .projection
-                .snapshot
-                .panes
-                .first()
-                .map(|p| p.pane_id.clone());
-            if fallback.is_some() {
-                if self.sizing.is_bootstrapped() {
-                    self.sizing.mark_passive_focus();
-                } else {
-                    self.sizing.mark_bootstrapped();
-                }
-                self.focused = fallback;
-            }
+            let first = self.projection.snapshot.panes.first();
+            self.focused = first.map(|p| p.pane_id.clone());
         }
         // Retargeting keeps held presses bound to their original wire:
         // the outgoing attach parks for lease drain instead of getting

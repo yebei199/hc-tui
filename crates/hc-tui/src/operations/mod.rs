@@ -16,10 +16,12 @@ mod worktree_submodules;
 
 use crate::structure::Document;
 pub(crate) use backoff::Backoff;
+pub(crate) use edit::local_key;
 pub use edit::{Change, Edit, LocalLayoutEffect, tab_key};
 use hc_proto::{terminal::RunParams, watch::OpenRpc};
 pub use space_order::SpaceMove;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 #[derive(Clone)]
@@ -32,13 +34,28 @@ pub struct Creation {
     pub space_adoption: Option<crate::structure::Adoption>,
     pub order: Vec<String>,
     /// Report the spawned terminal on `Written.created` — the `pane`
-    /// command tracks it as an overlay that restores on exit.
+    /// command tracks it as an overlay that restores on exit, and
+    /// `hc-tui layout run` prints it.
     pub report_created: bool,
+    /// Move the shared focus to the new terminal, as everything created in
+    /// the UI does.
+    pub focus: bool,
     /// Opt-in: register newly created spaces and single-terminal tabs in `herdr-app`.
     pub register_herdr_app: bool,
     /// Set for the default workspace of an empty core: the terminals seen when
     /// it was found empty. The create stands down when another client is first.
     pub only_if_empty: Option<BTreeMap<String, u64>>,
+    /// Gets the new terminal's address as soon as it runs. Whatever fails
+    /// after that, saving its place included, the caller can still name it.
+    pub started: Option<Arc<OnceLock<String>>>,
+}
+
+impl Creation {
+    fn report_started(&self, address: &str) {
+        if let Some(started) = &self.started {
+            let _ = started.set(address.to_owned());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -114,7 +131,8 @@ pub enum Action {
     },
     /// Persist a workspace label in the owned document's adoptions. `key` is
     /// the workspace's pre-canonical layout key; the proposal preserves the
-    /// space's stable identity and only the name fields are overwritten.
+    /// space's stable identity and only the name fields are overwritten. An
+    /// empty name gives the workspace its automatic one back.
     RenameSpace {
         key: String,
         proposal: crate::structure::Adoption,

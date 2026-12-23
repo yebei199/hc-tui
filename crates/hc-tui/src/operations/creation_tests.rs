@@ -88,6 +88,7 @@ async fn creation_uses_cas_agreed_adoption_and_preserves_foreign_labels() {
             target: "t1".into(),
             terminal: String::new(),
             vertical: false,
+            ratio: 0.5,
             zoomed: false,
         }),
         space_adoption: None,
@@ -106,8 +107,10 @@ async fn creation_uses_cas_agreed_adoption_and_preserves_foreign_labels() {
             stale_tabs: Default::default(),
         }),
         report_created: false,
+        focus: true,
         register_herdr_app: false,
         only_if_empty: None,
+        started: None,
         order: vec![],
     };
     store
@@ -133,6 +136,7 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
         target: "t1".into(),
         terminal: String::new(),
         vertical: false,
+        ratio: 0.5,
         zoomed: false,
     });
     let old_tab = placement.tab.clone();
@@ -210,8 +214,10 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
             stale_tabs: Default::default(),
         }),
         report_created: false,
+        focus: true,
         register_herdr_app: false,
         only_if_empty: None,
+        started: None,
         order: vec![],
     };
     store

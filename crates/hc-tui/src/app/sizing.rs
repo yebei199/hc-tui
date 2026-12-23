@@ -5,7 +5,8 @@
 //! with no foreign size change observed since). Single-client creations,
 //! window resizes, sidebar drags, splits, and tab switches resize seamlessly,
 //! while viewing or resizing around another client's terminal stays passive
-//! until the user types or clicks to take control.
+//! until the user types or clicks to take control. An owned terminal follows
+//! its pane whoever changed the layout.
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::pane::{OpenIntent, Pane, SizeIntent};
@@ -31,19 +32,17 @@ struct OwnedSize {
     /// Previous inventory grid before our latest request, retained while the
     /// watcher inventory may still report the pre-resize grid.
     previous: Option<(u16, u16)>,
-    /// Outer tile inner grid (`pane_inner_rect(info.rect, info.borders)`) when
-    /// this client last sized the terminal, before scrollbar-gutter reservation.
-    tile: Option<(u16, u16)>,
+    /// The focused wire opened at a new size; the silent size holder of the
+    /// terminal still has the old one, which would count once that wire goes.
+    holder_lags: bool,
 }
 
 /// Tracks per-terminal PTY size ownership and pending local layout intent.
 #[derive(Debug)]
 pub(super) struct SizingState {
     core_id: Option<String>,
-    bootstrapped: bool,
     owned: BTreeMap<String, OwnedSize>,
     claim_next: BTreeSet<String>,
-    local_focus_switch: bool,
     local_geometry: bool,
     local_layout_geometry: bool,
     local_focus_epoch: u64,
@@ -55,24 +54,14 @@ impl SizingState {
     pub(super) fn new() -> Self {
         Self {
             core_id: None,
-            bootstrapped: false,
             owned: BTreeMap::new(),
             claim_next: BTreeSet::new(),
-            local_focus_switch: false,
             local_geometry: false,
             local_layout_geometry: false,
             local_focus_epoch: 0,
             submitted_epochs: BTreeMap::new(),
             pending_effect: None,
         }
-    }
-
-    pub(super) fn is_bootstrapped(&self) -> bool {
-        self.bootstrapped
-    }
-
-    pub(super) fn mark_bootstrapped(&mut self) {
-        self.bootstrapped = true;
     }
 
     /// Deliberate local focus action (tab/pane/workspace/agent navigation,
@@ -82,8 +71,6 @@ impl SizingState {
     /// Switching to an existing terminal claims size only if this client still
     /// owns that terminal's size; unowned terminals open passively.
     pub(super) fn authorize_local_focus(&mut self) {
-        self.bootstrapped = true;
-        self.local_focus_switch = true;
         self.local_geometry = true;
         self.local_focus_epoch = self.local_focus_epoch.saturating_add(1);
         if let Some(effect) = &mut self.pending_effect {
@@ -100,7 +87,6 @@ impl SizingState {
     /// Authorizes a specific terminal (new tab/workspace/split, kept worker,
     /// or local zoom target) to claim PTY size immediately on its next open.
     pub(super) fn authorize_claim_terminal(&mut self, terminal: &str) {
-        self.bootstrapped = true;
         self.claim_next.insert(terminal.to_owned());
     }
 
@@ -117,12 +103,6 @@ impl SizingState {
     pub(super) fn authorize_local_layout_geometry(&mut self) {
         self.local_geometry = true;
         self.local_layout_geometry = true;
-    }
-
-    /// Remotely induced or fallback focus transition (startup bootstrap,
-    /// remote-close fallback, zoom-cover fallback, worker-parent relocation).
-    pub(super) fn mark_passive_focus(&mut self) {
-        self.local_focus_switch = false;
     }
 
     pub(super) fn record_submit(&mut self, seq: u64) {
@@ -247,7 +227,6 @@ impl SizingState {
                 if entry.requested != grid {
                     entry.previous = Some(entry.requested);
                     entry.requested = grid;
-                    entry.tile = None;
                 } else if inv_grid == Some(grid) {
                     entry.previous = None;
                 }
@@ -258,43 +237,33 @@ impl SizingState {
                     OwnedSize {
                         requested: grid,
                         previous: inv_grid.filter(|&g| g != grid),
-                        tile: None,
+                        holder_lags: false,
                     },
                 );
             }
         }
     }
 
-    fn record_claimed_tile(
-        &mut self,
-        terminal: &str,
-        grid: (u16, u16),
-        tile: (u16, u16),
-        view: &View,
-    ) {
-        self.record_claimed(terminal, grid, view);
-        if let Some(entry) = self.owned.get_mut(terminal) {
-            entry.tile = Some(tile);
-        }
-    }
-
     /// Consumes the pending focus intent for an active-pane retarget.
-    /// Claims only when `target` is newly created/authorized or was already
-    /// locally size-owned during a deliberate local switch.
+    /// Claims only when `target` is newly created/authorized or already
+    /// locally size-owned: whatever moved the focus there, no other client
+    /// sizes it.
     pub(super) fn take_active_open_intent(
         &mut self,
         target: Option<&str>,
         alloc: (u16, u16),
         view: &View,
     ) -> OpenIntent {
-        let local_switch = std::mem::replace(&mut self.local_focus_switch, true);
         let Some(target) = target else {
             return OpenIntent::PASSIVE;
         };
         let authorized = self.claim_next.remove(target);
-        let owned = self.owned.contains_key(target);
-        if authorized || (local_switch && owned) {
+        let owned = self.owned.get(target).map(|size| size.requested);
+        if authorized || owned.is_some() {
             self.record_claimed(target, alloc, view);
+            if let Some(entry) = self.owned.get_mut(target) {
+                entry.holder_lags |= owned.is_some_and(|size| size != alloc);
+            }
             OpenIntent::LOCAL
         } else {
             OpenIntent::PASSIVE
@@ -302,17 +271,10 @@ impl SizingState {
     }
 
     /// Per-pane sizing and new-lease open intent for one visible tiled pane.
-    ///
-    /// When a locally owned pane's outer tile (`tile_grid`) is unchanged and
-    /// only its inner `alloc` changed (for example, `stable_scrollbar_gutter`
-    /// toggling 1 column on alt-screen entry/exit), the client still claims the
-    /// resize without requiring an external `local_geometry` event — while a
-    /// remote layout split or ratio change alters `tile_grid` and stays passive.
     pub(super) fn tiled_pane_intent(
         &mut self,
         id: &str,
         alloc: (u16, u16),
-        tile_grid: (u16, u16),
         settling: bool,
         view: &View,
     ) -> (SizeIntent, OpenIntent) {
@@ -320,24 +282,18 @@ impl SizingState {
             return (SizeIntent::Passive, OpenIntent::PASSIVE);
         }
         let authorized = self.claim_next.remove(id);
-        let gutter_change = self
-            .owned
-            .get(id)
-            .is_some_and(|entry| entry.requested != alloc && entry.tile == Some(tile_grid));
-        let claim = self.local_layout_geometry
-            || authorized
-            || gutter_change
-            || (self.local_geometry && self.owned.contains_key(id));
+        // Whatever resized the pane (this client, another one, a headless
+        // command or a neighbour that ended), the owner's terminal follows.
+        // A pane sized by another client stays passive.
+        let follows = self.owned.get_mut(id).is_some_and(|size| {
+            let lagged = std::mem::take(&mut size.holder_lags);
+            self.local_geometry || lagged || size.requested != alloc
+        });
+        let claim = self.local_layout_geometry || authorized || follows;
         if claim {
-            self.record_claimed_tile(id, alloc, tile_grid, view);
+            self.record_claimed(id, alloc, view);
             (SizeIntent::Claim, OpenIntent::LOCAL)
         } else {
-            if let Some(entry) = self.owned.get_mut(id)
-                && entry.requested == alloc
-                && entry.tile.is_none()
-            {
-                entry.tile = Some(tile_grid);
-            }
             (SizeIntent::Passive, OpenIntent::PASSIVE)
         }
     }
@@ -355,10 +311,10 @@ impl SizingState {
         if !settling && !self.awaits_creation() {
             self.local_geometry = false;
             self.local_layout_geometry = false;
-            self.bootstrapped = true;
         }
     }
 
+    #[cfg(test)]
     pub(super) fn owns(&self, terminal: &str) -> bool {
         self.owned.contains_key(terminal)
     }

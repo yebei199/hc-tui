@@ -118,11 +118,18 @@ async fn start(local: &Local, hc: &OsStr) -> Option<Notice> {
 async fn dead(socket: &Path) -> bool {
     match socket_connect(socket).await {
         Ok(()) => false,
-        Err(e) => matches!(
-            e.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-        ),
+        Err(e) => nobody_listens(&e),
     }
+}
+
+/// Whether a failed connect to a local socket means no core runs there: the
+/// socket file is missing, or it was left behind and nothing accepts on it.
+/// A live core never refuses; a busy one makes the connect wait.
+pub(crate) fn nobody_listens(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
 }
 
 /// One bounded connect to the socket. The timeout keeps a listener

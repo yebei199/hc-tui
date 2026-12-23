@@ -16,7 +16,7 @@ use serde_json::json;
 
 /// How one exec ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Ran {
+pub(crate) enum Ran {
     /// Git ran and answered (a branch, detached, not a repo, failed).
     Answered(Answer),
     /// The core does not offer exec, denies it to this client, or
@@ -77,24 +77,29 @@ async fn ahead_behind(
 /// Runs the probe for `cwd` on `machine` and classifies the outcome: the
 /// `rev-parse`, then, for a branch, the ahead/behind `rev-list`.
 pub(super) async fn rev_parse(conn: &Client, machine: &Option<String>, cwd: &str) -> Ran {
+    let mut ran = checkout(conn, machine, cwd).await;
+    if let Ran::Answered(answer) = &mut ran
+        && answer.branch.is_some()
+    {
+        answer.ahead_behind = ahead_behind(conn, machine, cwd).await;
+    }
+    ran
+}
+
+/// The `rev-parse` alone: which checkout and branch `cwd` is in.
+pub(crate) async fn checkout(conn: &Client, machine: &Option<String>, cwd: &str) -> Ran {
     let params = json!({
         "argv": workspace_branch::argv(cwd),
         "on": machine,
         "timeout": OP.as_secs_f64(),
     });
     match conn.call_timeout("machine.exec", Some(params), OP).await {
-        Ok(result) => {
-            let mut answer = workspace_branch::parse(
-                result["code"].as_i64().unwrap_or(-1),
-                result["timed_out"].as_bool().unwrap_or(false),
-                &text(&result["stdout"]),
-                &text(&result["stderr"]),
-            );
-            if answer.branch.is_some() {
-                answer.ahead_behind = ahead_behind(conn, machine, cwd).await;
-            }
-            Ran::Answered(answer)
-        }
+        Ok(result) => Ran::Answered(workspace_branch::parse(
+            result["code"].as_i64().unwrap_or(-1),
+            result["timed_out"].as_bool().unwrap_or(false),
+            &text(&result["stdout"]),
+            &text(&result["stderr"]),
+        )),
         Err(CallError::Unsupported { .. }) => Ran::Refused,
         Err(CallError::Rpc(error)) if REFUSALS.iter().any(|kind| error.is_kind(kind)) => {
             Ran::Refused

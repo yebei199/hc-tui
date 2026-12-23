@@ -5,8 +5,8 @@ description: "hc-tui (terminal UI for hc): use when the user wants agents or wor
 
 # hc-tui: how the person sees your terminals
 
-hc-tui is a terminal client for `hc`. It draws what `hc` runs and has no
-command for agents. Read `hc --skill` before any `hc` command: the installed
+hc-tui is a terminal client for `hc`. It draws what `hc` runs, and its `layout`
+commands place terminals for you. Read `hc --skill` before any `hc` command: the installed
 `hc` is the authority for its commands and flags, and this manual adds only what
 hc-tui shows. The herdr-app window has its own manual (`herdr-app --skill`).
 Your address is `$HC_TERMINAL_ID`. `hc-tui --skill` prints the copy that matches
@@ -17,10 +17,31 @@ A *space* is the terminals that share one `herdr.space` label. A *tab* is one
 
 ## Safe commands
 
-Inspect with `hc ls` and `hc get <t>`. From hc-tui, run only `--version`,
-`--help` and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
+Inspect with `hc ls`, `hc get <t>` and `hc-tui layout show`. From hc-tui, run only
+`layout`, `--version`, `--help` and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
 person; inside an hc terminal it stops with `nesting is blocked`. The person's
 client, their core and `hc-tui --upgrade` stay as they are.
+
+## Open, split and name panes
+
+When the person asked to see something, `hc-tui layout` puts it where you say.
+`<t>` is a terminal address, usually `$HC_TERMINAL_ID`.
+
+```sh
+hc-tui layout show                                   # spaces, tabs and splits as JSON
+hc-tui layout run --tab <t> --name logs -- tail -f app.log    # new tab in <t>'s space
+hc-tui layout run --split <t> down --ratio 0.8 --title tests -- bun test --watch
+hc-tui layout run --space --name app --cwd /path/to/app       # new space, default shell
+hc-tui layout rename --tab <t> review                # --space names the space; "" undoes it
+hc-tui layout focus <t>                              # every open client shows it
+hc-tui layout close <t>                              # ends the program and its pane
+```
+
+`run` prints `{"terminal":"t9",...}`; use that address with `hc`. Focus moves only
+with `--focus`, so leave it out unless the person wants to be taken there.
+Failures are JSON on stderr: `not_found` means the target is gone, `core_stopped`
+(exit 3) that no core runs. An error with a `"terminal"` means that program runs:
+never start it twice. After `timeout` look with `show` before you run it again. Close only terminals you started. Done when `show` lists the pane.
 
 ## Place a terminal
 
@@ -47,7 +68,7 @@ agent row in your space, with no tab; the person clicks the row to open it in a
 popup. A child whose parent is gone falls back to its folder space.
 
 Layout belongs to the person: the `hc-tui` and `herdr-app` documents hold it.
-Change placement through labels. `herdr.title=<text>` sets the pane title;
+Never write them; use the `layout` commands or labels. `herdr.title=<text>` sets the pane title;
 `herdr.seen=<n>` is the person's acknowledgement, written by hc-tui only.
 
 ## Run a team in a space

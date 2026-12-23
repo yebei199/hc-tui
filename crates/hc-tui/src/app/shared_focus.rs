@@ -104,8 +104,6 @@ impl App {
                 if self.view.inventory.get(&focus).is_none() {
                     return;
                 }
-                self.sizing.mark_passive_focus();
-                self.sizing.mark_bootstrapped();
                 self.focused = Some(focus);
             }
             self.layout_seen = Some(stamp);
