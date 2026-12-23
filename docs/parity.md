@@ -818,12 +818,15 @@ Everything else on the compared surfaces still diffs normally.
   no alert (hc-tui only): some agents report that on every start, while they
   check a saved sign-in, and go on by themselves. The sidebar still shows it,
   and `auth` after any other status alerts as usual.
-- **Notification sound as a host bell.** The reference plays `done.mp3` /
-  `request.mp3` (or configured paths) through an audio player; hc-tui has no
-  audio surface and writes a single BEL to the outer terminal per accepted
-  sound request. `[ui.sound]` gating, per-agent overrides and the
-  `HERDR_DISABLE_SOUND`/`NEXTEST` kill-switches match the reference; the mp3
-  path fields parse but are never opened.
+- **No built-in notification sounds.** `[ui.sound]` `path`, `done_path` and
+  `request_path` play through the reference's players in its order, with the
+  same path resolution, 15-second limit, per-agent overrides and
+  `HERDR_DISABLE_SOUND`/`NEXTEST` kill-switches. The reference also compiles
+  in a `done.mp3` and a `request.mp3`; its repository does not say where
+  those recordings come from, so hc-tui does not ship them. Where the
+  reference would play one — no path configured, or no player could play the
+  file — hc-tui writes a single BEL to the outer terminal. A ninth sound
+  while eight are still playing is dropped; the reference has no limit.
 - **Terminal bell accounting.** hc's core has no `TerminalBell` message, so
   hc-tui counts BEL bytes inside its VT emulator and forwards them to the
   host in 64-byte chunks. The wire effect is identical to the reference's
@@ -852,10 +855,14 @@ Everything else on the compared surfaces still diffs normally.
   through `insert_copy_search_text`, exactly like the reference's Paste
   arm; the image-paste key is also consumed inside copy mode rather
   than pasting into the pane.
-- **`system` delivery falls back to terminal.** hc-tui has no desktop
-  notification integration, so `delivery = "system"` writes the same OSC
-  9/99 sequence as `terminal`. `off` still synthesizes (and suppresses
-  output), `herdr` renders the card/banner.
+- **`system` delivery has a terminal fallback.** `delivery = "system"` runs
+  the reference's commands with its exact arguments: `notify-send` on Linux,
+  `terminal-notifier` or AppleScript on macOS. The reference shows nothing
+  when there is no desktop session or the command is missing or fails;
+  hc-tui then writes the OSC 9/99 sequence of `terminal`. It also waits for
+  the command off the event loop and kills it after 15 seconds, where the
+  reference blocks its client. Clicking a notification does nothing on any
+  platform; the reference activates the terminal through `terminal-notifier`.
 - **`[ui.toast.clipboard]` and extra kinds.** The clipboard toast section
   is implemented: a successful nonempty copy shows the `copied to
   clipboard` card at the configured `position` for the reference's fixed

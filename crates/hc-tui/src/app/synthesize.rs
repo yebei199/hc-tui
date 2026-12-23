@@ -10,9 +10,10 @@
 
 use super::*;
 use crate::app::notifications::{
-    NotificationEvent, NotificationKind, NotificationSound, PaneAlert, is_blocked, is_busy,
+    NotificationEvent, NotificationKind, PaneAlert, is_blocked, is_busy,
 };
 use crate::chrome::snapshot::ClientEndpointId;
+use crate::sound::NotificationSound;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -208,18 +209,6 @@ impl App {
         }
         for (event, stale) in events {
             self.receive_notification(event, stale, now);
-        }
-    }
-
-    /// `sound.allows` + the env kill-switches, then the host bell — hc-tui's
-    /// audio substitute (docs/parity.md).
-    pub(super) fn emit_notification_sound(
-        &mut self,
-        _sound: NotificationSound,
-        agent: Option<crate::config::agent::Agent>,
-    ) {
-        if self.shell.sound.allows(agent) && !super::notifications::sound_disabled_by_env() {
-            let _ = (self.host_control)(&crate::terminal_notify::terminal_bells(1));
         }
     }
 

@@ -294,6 +294,37 @@ Limits of this first version:
   the number of placements. The 64 MiB limit applies once an image is stored.
 - Scrolling an image out of view frees its upload; scrolling back sends it again.
 
+## Desktop notifications and sounds
+
+With `[ui.toast] delivery = "system"`, hc-tui shows agent notifications on the desktop. On Linux it runs
+`notify-send --app-name Herdr -- <title> [<body>]`; on macOS `terminal-notifier` when installed, else AppleScript.
+When there is no desktop session (neither `DISPLAY` nor `WAYLAND_DISPLAY` is set), or the command is missing or fails,
+the notification goes to the terminal instead, as with `delivery = "terminal"`.
+
+`[ui.sound]` plays your own files:
+
+```toml
+[ui.sound]
+done_path = "sounds/done.mp3"        # an agent finished
+request_path = "sounds/request.mp3"  # an agent needs you
+# path = "sounds/alert.mp3"          # either, where the specific one is not set
+
+[ui.sound.agents]
+codex = "off"
+```
+
+- A relative path starts at the folder of the config file. Use mp3: a file of another type, or a missing one, is
+  reported as a config diagnostic at startup. A file of another type is still handed to the players.
+- On Linux the first of `paplay`, `pw-play`, `ffplay`, `mpg123` and `mpv` that exits 0 has played the sound; on macOS
+  it is `afplay`. A player still running after 15 seconds is stopped and counts as failed.
+- hc-tui has no built-in sounds. With no file configured, or when no player could play it, the terminal bell rings.
+- `HERDR_DISABLE_SOUND` in hc-tui's environment turns off both the files and the bell.
+
+Except for AppleScript, these programs are found by name through `PATH`, so a wrapper placed earlier in it can filter
+alerts. One that stays silent and exits 0 has handled the alert: hc-tui neither rings the bell nor tries another
+program. The programs run on the machine hc-tui runs on, also with `--remote`. They never touch the screen or hold up
+the client.
+
 ## Diagnostics snapshot
 
 Set `HC_TUI_DIAG=<path>` when starting the client to make it explain itself.

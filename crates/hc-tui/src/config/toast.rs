@@ -19,7 +19,7 @@ pub enum ToastDelivery {
     Herdr,
     /// An OSC 9/99 notification on the outer terminal.
     Terminal,
-    /// A desktop notification; hc-tui falls back to the terminal path.
+    /// A desktop notification, or the terminal path where none can show.
     System,
 }
 

@@ -6,6 +6,7 @@
 //! through `hc-vt`, and configured bindings drive navigation. Input,
 //! geometry and lifecycle code is separated from I/O for tests.
 
+mod alert_host;
 pub mod app;
 pub mod chrome;
 pub mod cli;
@@ -17,6 +18,7 @@ pub(crate) mod copy_buffer;
 pub mod copy_mode;
 pub(crate) mod copy_window;
 pub mod core_start;
+mod desktop_notification;
 pub mod diag;
 pub(crate) mod file_links;
 pub mod host;
@@ -35,6 +37,7 @@ pub mod raw_input;
 pub mod reader;
 pub mod selection;
 pub mod sidebar;
+mod sound;
 pub mod term;
 pub mod terminal_modes;
 pub mod terminal_notify;
