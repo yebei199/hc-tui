@@ -158,7 +158,7 @@ pub(super) fn render_expanded_with_compact(
         agent_scroll,
         hits,
         target,
-        PanelEntry::lines,
+        |entry, width| entry.lines(width, config),
         PanelEntry::is_open_header,
         |buffer, rect, entry, hits| match entry {
             PanelEntry::Space {
@@ -356,18 +356,12 @@ pub(super) enum PanelEntry {
 }
 
 impl PanelEntry {
-    fn lines(&self) -> usize {
+    fn lines(&self, width: u16, config: &super::ClientShellConfig) -> usize {
         match self {
             PanelEntry::Space { gap, .. }
             | PanelEntry::PinnedHeader { gap, .. }
             | PanelEntry::IdleHeader { gap, .. } => 1 + usize::from(*gap),
-            PanelEntry::Agent(row) => {
-                if row.agent.compact {
-                    1
-                } else {
-                    row.agent.rows.len()
-                }
-            }
+            PanelEntry::Agent(row) => row.agent.height(width, config),
             PanelEntry::HelperSummary { .. } => 1,
         }
     }

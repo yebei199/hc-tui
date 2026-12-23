@@ -82,13 +82,13 @@ pub(crate) enum PanelRow {
 }
 
 impl PanelRow {
-    pub(super) fn lines(&self) -> usize {
+    /// The lines the entry takes in a list `width` cells wide.
+    pub(super) fn lines(&self, width: u16, config: &super::ClientShellConfig) -> usize {
         match self {
             PanelRow::Space { gap, .. }
             | PanelRow::PinnedHeader { gap, .. }
             | PanelRow::IdleHeader { gap, .. } => 1 + usize::from(*gap),
-            PanelRow::Agent(row) if row.compact => 1,
-            PanelRow::Agent(row) => row.rows.len(),
+            PanelRow::Agent(row) => row.height(width, config),
             PanelRow::HelperSummary { .. } => 1,
         }
     }
@@ -401,5 +401,7 @@ pub(super) fn render_helper_summary(
 
 #[path = "agent_row_render.rs"]
 mod row_render;
+#[path = "agent_row_wrap.rs"]
+mod row_wrap;
 pub(crate) use row_render::render_agent_row;
 use row_render::sidebar_status_text;

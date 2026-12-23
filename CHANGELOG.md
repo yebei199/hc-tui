@@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
 
 ### Added
 
+- hc-tui only: `[ui.sidebar.agents] wrap_rows = true` (default `false`) continues an agent row that does not fit the sidebar on a second line under its first text token, then `…`, instead of cutting it at one line. Clicks, scrolling, tree connectors and the focused background follow the taller row; `compact_sidebar` keeps one line per agent.
 - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
 - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
 - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
