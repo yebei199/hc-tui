@@ -187,7 +187,7 @@ pub struct ClientShellConfig {
     /// `[ui.toast.clipboard]` — the copied-to-clipboard card.
     pub clipboard_toast_enabled: bool,
     pub clipboard_toast_position: crate::config::ToastClipboardPosition,
-    /// `[ui.sound]` — whether synthesized notification sounds ring the bell.
+    /// `[ui.sound]` — which agents' alerts sound, and with which file.
     pub sound: crate::config::SoundConfig,
     pub pane_borders: PaneBordersConfig,
     pub pane_gaps: bool,

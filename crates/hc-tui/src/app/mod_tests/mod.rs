@@ -30,6 +30,7 @@ mod focus_request;
 mod focus_request_gates;
 mod focus_request_reconnect;
 mod global_menu;
+mod host_alerts;
 mod host_images;
 mod hyperlinks;
 mod image_paste;

@@ -334,6 +334,7 @@ impl App {
                     }
                     None => image_read_done_open = false,
                 },
+                outcome = self.host_alerts.finished() => self.on_alert_outcome(outcome),
                 _ = async {
                     match wake {
                         Some(deadline) => tokio::time::sleep_until(deadline.into()).await,

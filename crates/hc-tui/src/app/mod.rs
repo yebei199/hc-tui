@@ -49,6 +49,7 @@ pub(crate) use focus_request::FOCUS_DOC_NAME;
 mod global_menu;
 mod help;
 mod host;
+mod host_alerts;
 mod image_paste;
 mod init;
 pub(crate) mod input;
@@ -519,6 +520,8 @@ pub struct App {
     /// OSC 9/99 backend + tmux wrap, detected once from the env.
     notify_backend: Option<crate::terminal_notify::TerminalNotificationBackend>,
     in_tmux: bool,
+    /// Desktop notifications and sounds run by programs of this machine.
+    host_alerts: host_alerts::HostAlerts,
     /// Per-pane turn markers for `herdr.seen` — the reference's
     /// `looked`. Only currently-visible panes keep an entry.
     seen_looked: std::collections::HashMap<String, u64>,

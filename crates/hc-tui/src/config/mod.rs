@@ -49,7 +49,7 @@ pub use toast::{
 };
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::KeyModifiers;
 use serde::Deserialize;
@@ -160,6 +160,11 @@ impl Config {
             .chain(self.theme.diagnostics())
             .chain(tab_bar::tab_bar_right_diagnostics(&self.ui.tab_bar_right))
             .chain(self.invalid_sidebar_bounds_diagnostic())
+            .chain(
+                self.ui
+                    .sound
+                    .diagnostics(config_path().parent().unwrap_or(Path::new("."))),
+            )
             .chain(self.invalid_file_link_opener_diagnostic())
             .chain(window_title::window_title_diagnostics(
                 &self.ui.window_title,

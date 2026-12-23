@@ -9,31 +9,20 @@ use super::*;
 use crate::chrome::snapshot::ClientEndpointId;
 use crate::chrome::status::AgentStatus;
 use crate::config::{ToastDelivery, agent::Agent};
+use crate::sound::NotificationSound;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-const MAX_QUEUED_NOTIFICATIONS: usize = 8;
+pub(super) const MAX_QUEUED_NOTIFICATIONS: usize = 8;
 /// How long a completion alert waits for snapshot evidence before it drops.
 const COMPLETION_EVIDENCE_GRACE: Duration = Duration::from_secs(1);
 const COMPLETION_RECHECK_INTERVAL: Duration = Duration::from_millis(50);
-
-/// `HERDR_DISABLE_SOUND`/`NEXTEST` — the reference playback kill-switch.
-pub(super) fn sound_disabled_by_env() -> bool {
-    std::env::var_os("HERDR_DISABLE_SOUND").is_some() || std::env::var_os("NEXTEST").is_some()
-}
 
 /// The wire `SemanticNotificationKind` minus variants hc-tui never emits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotificationKind {
     NeedsAttention,
     Finished,
-}
-
-/// The reference `SemanticNotificationSound`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NotificationSound {
-    Done,
-    Request,
 }
 
 /// The reference `SemanticNotification`, synthesized from pane status words.
@@ -272,23 +261,14 @@ impl App {
                     );
                 }
                 ToastDelivery::Herdr => {}
-                ToastDelivery::Terminal | ToastDelivery::System if !suppress_external => {
-                    // `System` falls back to the terminal OSC path — hc-tui
-                    // has no desktop notification surface (docs/parity.md).
-                    let message = format!(
-                        "{}: {}",
-                        pending.event.title,
-                        pending.event.body.as_deref().unwrap_or_default()
+                ToastDelivery::Terminal if !suppress_external => {
+                    self.emit_terminal_notification(
+                        &pending.event.title,
+                        pending.event.body.as_deref(),
                     );
-                    let (title, body) = crate::terminal_notify::split_message(&message);
-                    if let Some(bytes) = crate::terminal_notify::notification_bytes(
-                        self.notify_backend,
-                        self.in_tmux,
-                        title,
-                        body.filter(|body| !body.is_empty()),
-                    ) {
-                        let _ = (self.host_control)(&bytes);
-                    }
+                }
+                ToastDelivery::System if !suppress_external => {
+                    self.emit_system_notification(pending.event.title, pending.event.body);
                 }
                 ToastDelivery::Terminal | ToastDelivery::System => {}
             }

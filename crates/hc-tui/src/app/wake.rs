@@ -54,7 +54,8 @@ pub(super) async fn recv_event(
 /// to the wake's source instead of running every pass per wake.
 #[derive(Clone, Copy)]
 pub(super) enum WakeKind {
-    /// A channel-close wake: the arm disarmed itself, nothing to do.
+    /// A channel-close wake, where the arm disarmed itself, or a finished
+    /// alert program, which touches no app state: nothing more to do.
     None,
     /// A UI event — key, text, paste, resize, focus or mouse.
     Input,

@@ -304,6 +304,7 @@ impl App {
             notification_hit: ratatui::layout::Rect::default(),
             notify_backend: crate::terminal_notify::detect_backend(),
             in_tmux: crate::terminal_notify::in_tmux(),
+            host_alerts: host_alerts::HostAlerts::new(crate::alert_host::AlertHost::detect()),
             seen_looked: Default::default(),
             seen_inflight: Default::default(),
             seen_tx,
