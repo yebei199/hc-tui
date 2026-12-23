@@ -33,6 +33,10 @@ mod lock_key_tests;
 mod terminal_tests;
 
 #[cfg(test)]
+#[path = "cjk_ime_tests.rs"]
+mod cjk_ime_tests;
+
+#[cfg(test)]
 #[path = "tab_rows_key_tests.rs"]
 mod tab_rows_key_tests;
 

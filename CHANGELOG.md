@@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
+
 ### Fixed
 
 - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.

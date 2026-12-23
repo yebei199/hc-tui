@@ -14,20 +14,21 @@ use super::*;
 use crate::ansi::{AnsiBackend, FrameCursor, HostCursor};
 use crate::app::input::{MouseButton, MouseEventKind, MouseInput};
 
-struct FixedAnsi {
+/// The real ANSI backend on a screen of fixed size, writing to memory.
+pub(super) struct FixedAnsi {
     inner: AnsiBackend<Vec<u8>>,
     size: Size,
 }
 
 impl FixedAnsi {
-    fn new(width: u16, height: u16) -> Self {
+    pub(super) fn new(width: u16, height: u16) -> Self {
         Self {
             inner: AnsiBackend::new(Vec::new()),
             size: Size::new(width, height),
         }
     }
 
-    fn take_bytes(&mut self) -> Vec<u8> {
+    pub(super) fn take_bytes(&mut self) -> Vec<u8> {
         std::mem::take(self.inner.out_mut())
     }
 }
