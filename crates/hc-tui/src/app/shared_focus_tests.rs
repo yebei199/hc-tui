@@ -983,3 +983,5 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
         "remote close fallback must remain passive"
     );
 }
+#[path = "startup_and_size_tests.rs"]
+mod startup_and_size;

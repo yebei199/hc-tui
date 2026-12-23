@@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
 
 - Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
 - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
+- A client that starts opens on the shared focus again, also when the terminal list arrives before the layout document. It used to open on the first workspace.
 - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
 

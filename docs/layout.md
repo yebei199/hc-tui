@@ -128,8 +128,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus
 cached off-tab LRU panes retain their existing size lease so returning does
 not resize the program. Observers and silent size holders never send human
 input or focus. Each client restores the last shared `document.focus` once at
-startup when unfocused, then keeps its own independent focus while sharing
-workspace, tab, split, order, and zoom structure. Size ownership is tracked
+startup, then keeps its own independent focus while sharing workspace, tab,
+split, order, and zoom structure. The terminals arrive before the document, so
+the first frame waits up to 50 ms for it. After that the first pane shows, and the
+shared focus replaces it when the document comes, unless the user typed, clicked or
+moved by then. Size ownership is tracked
 per terminal automatically: locally created or claimed terminals resize
 seamlessly, while unowned terminals, transport recoveries, and remote layout
 updates stay passive (`resumed: true`, suppressing standalone `FOCUS(true)`)

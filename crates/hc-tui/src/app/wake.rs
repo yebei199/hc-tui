@@ -158,6 +158,7 @@ impl App {
             .chain(self.selection_highlight_clear_deadline)
             .chain(self.copy_feedback_deadline)
             .chain(self.waiting_due)
+            .chain(self.shared_focus_deadline())
             .chain(self.branch.due)
             .chain(
                 self.worktree_remove_wait
@@ -381,6 +382,7 @@ impl App {
         // The armed re-probe cadence fires through the same deadline;
         // publish-driven ticks already ran inside `on_view`.
         if deadline_due {
+            self.expire_shared_focus(now);
             self.tick_waiting(now);
             self.tick_branch(now);
             self.tick_worktree_remove(now);

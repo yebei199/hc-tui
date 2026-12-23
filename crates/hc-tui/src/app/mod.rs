@@ -92,6 +92,7 @@ mod shared;
 mod shared_focus;
 mod shell_state;
 mod sizing;
+mod startup_focus;
 mod synthesize;
 mod tab_status;
 mod tiled_geometry;
@@ -251,6 +252,7 @@ pub struct App {
     /// Image bytes all hidden panes may hold together.
     hidden_image_limit: u64,
     layout_seen: Option<(String, u64)>,
+    startup_focus: startup_focus::StartupFocus,
     sizing: sizing::SizingState,
     focus_request_core_id: Option<String>,
     focus_request_doc: Option<Arc<hc_proto::watch::Document>>,
