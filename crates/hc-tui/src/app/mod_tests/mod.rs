@@ -8,6 +8,7 @@ mod branch_probe_support;
 mod branch_probe_worktree;
 mod cases_1;
 mod cases_2;
+mod cjk_ime;
 mod command_env;
 mod default_workspace;
 mod docker_endpoint;

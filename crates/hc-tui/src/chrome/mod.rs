@@ -170,6 +170,9 @@ pub struct ClientShellConfig {
     /// `[experimental] register_herdr_app_terminals` — opt-in registration of
     /// newly created workspaces and single-terminal tabs in `herdr-app`.
     pub register_herdr_app_terminals: bool,
+    /// `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and
+    /// `cjk_ime_cursor_shape`.
+    pub cjk_ime: crate::config::CjkImeReveal,
     pub right_click_passthrough_modifiers: Option<hc_vt::Mods>,
     pub prompt_new_tab_name: bool,
     pub prompt_new_workspace_name: bool,
@@ -289,6 +292,7 @@ impl ClientShellConfig {
             prompt_new_workspace_name: ui.prompt_new_workspace_name,
             confirm_close: ui.confirm_close,
             register_herdr_app_terminals: config.experimental.register_herdr_app_terminals,
+            cjk_ime: crate::config::CjkImeReveal::from_config(&config.experimental),
             worktree_directory: config.worktrees.directory.clone(),
             toast_delivery: ui.toast.delivery,
             toast_delay_seconds: ui.toast.delay_seconds,

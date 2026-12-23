@@ -412,6 +412,25 @@ Both persistent floats and one-shot popups draw a unified modal frame: the backg
  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ```
 
+## Chinese, Japanese and Korean input methods
+
+An input method opens its candidate window at the host terminal's cursor. Agents such as Claude Code hide that cursor and
+draw their own, so the window can appear somewhere else. These herdr keys make hc-tui show the host cursor at the
+focused program's cursor position even while the program hides it:
+
+```toml
+[experimental]
+reveal_hidden_cursor_for_cjk_ime = true      # default false
+cjk_ime_agents = ["claude", "codex"]         # default []: every focused pane
+cjk_ime_cursor_shape = "steady_block"        # the default
+```
+
+`cjk_ime_agents` takes herdr's agent names in any case and is matched against the agent the core reports for the pane;
+`claude` covers `claude-code`. Unknown names are ignored, and a list of only unknown names reveals nothing. The shape is
+one of `block`, `steady_block`, `underline`, `steady_underline`, `bar` and `steady_bar`. The cursor stays hidden while
+the pane is scrolled into its history or an overlay is open. As in herdr, popups and floating panes always follow the
+program's own cursor. A program that hides its cursor without drawing one shows an extra cursor while this is on.
+
 ## Pasting text and images
 
 `Ctrl+Shift+V` pastes text. That is your terminal's own shortcut, and the program receives it as a bracketed paste,

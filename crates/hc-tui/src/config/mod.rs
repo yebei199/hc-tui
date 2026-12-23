@@ -10,6 +10,9 @@ mod theme_names;
 pub use theme_names::THEME_NAMES;
 pub(crate) use theme_names::canonical_theme_name;
 
+mod cjk_ime;
+pub use cjk_ime::{CjkImeReveal, ImeCursorShape};
+
 pub mod window_title;
 pub use window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken};
 

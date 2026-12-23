@@ -51,6 +51,9 @@ impl App {
         } else {
             loaded.config.experimental.register_herdr_app_terminals
         };
+        next.cjk_ime = previous
+            .cjk_ime
+            .reloaded((!invalid("experimental")).then_some(&loaded.config.experimental));
         // Reload does not reset startup preferences or a user's current collapse state.
         next.sidebar_start_collapsed = previous.sidebar_start_collapsed;
         next.select_reporting_panes = previous.select_reporting_panes;

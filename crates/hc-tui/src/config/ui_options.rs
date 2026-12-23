@@ -217,4 +217,12 @@ pub struct ExperimentalConfig {
     pub pane_history: Option<bool>,
     /// Opt-in: register newly created spaces and single-terminal tabs in `herdr-app`.
     pub register_herdr_app_terminals: bool,
+    /// Show the host cursor at the focused program's position even while the
+    /// program hides it, so an input method's candidate window follows it.
+    pub reveal_hidden_cursor_for_cjk_ime: bool,
+    /// Limits the reveal to panes running one of these agents; empty means
+    /// every focused pane.
+    pub cjk_ime_agents: Vec<String>,
+    /// Shape of the revealed cursor.
+    pub cjk_ime_cursor_shape: ImeCursorShape,
 }

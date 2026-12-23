@@ -341,7 +341,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
             }
         }
         if info.is_focused {
-            cursor = wish;
+            cursor = app
+                .reveal_cursor_for_cjk_ime(&info.id, content, scroll, used_cache, suppressed, wish);
         }
         if !info.id.is_empty() {
             app.hit_map.panes.push(hit);
