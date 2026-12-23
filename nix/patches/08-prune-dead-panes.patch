@@ -1,0 +1,923 @@
+fix(layout): prune dead panes and back off between writers
+
+A program that ends by itself left its pane in the stored layout. A tab
+that was split again and again could not be split any more after 64 times,
+and the document grew towards the core's 1 MiB limit. The next write now
+removes the panes the core reports as gone, with tabs and workspaces that
+only held them and whose identity hc-tui generated.
+
+Writers that collide now retry with short random pauses for up to three
+seconds. Eight immediate attempts were not enough for about ten writers.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 70a244a..f99fb02 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -20,6 +20,8 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ### Fixed
+ 
++- Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
++- Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
+ - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
+ 
+diff --git a/crates/hc-tui/src/app/creation.rs b/crates/hc-tui/src/app/creation.rs
+index 9dd7150..82cba05 100644
+--- a/crates/hc-tui/src/app/creation.rs
++++ b/crates/hc-tui/src/app/creation.rs
+@@ -422,7 +422,8 @@ impl App {
+                 tab: tab_key.clone(),
+                 space: space_key,
+                 fallback: crate::structure::Tree::pane("pending-created-terminal"),
+-                incarnations: BTreeMap::new(),
++                incarnations: self.incarnations(),
++                occupied: crate::placement::occupied_tabs(&self.view),
+                 change: Change::NewTab {
+                     terminal: String::new(),
+                     name: String::new(),
+diff --git a/crates/hc-tui/src/app/keep.rs b/crates/hc-tui/src/app/keep.rs
+index 5b1e867..1bdb94c 100644
+--- a/crates/hc-tui/src/app/keep.rs
++++ b/crates/hc-tui/src/app/keep.rs
+@@ -71,6 +71,7 @@ impl App {
+             space: String::new(),
+             fallback: crate::structure::Tree::pane("pending-created-terminal"),
+             incarnations: self.incarnations(),
++            occupied: crate::placement::occupied_tabs(&self.view),
+             change,
+         }
+     }
+diff --git a/crates/hc-tui/src/app/shared.rs b/crates/hc-tui/src/app/shared.rs
+index 0ecf156..1e44d40 100644
+--- a/crates/hc-tui/src/app/shared.rs
++++ b/crates/hc-tui/src/app/shared.rs
+@@ -263,6 +263,7 @@ impl App {
+             space: crate::project::layout_key(machine, space),
+             fallback: self.projection.layouts.get(tab)?.root.clone()?,
+             incarnations: self.incarnations(),
++            occupied: crate::placement::occupied_tabs(&self.view),
+             change,
+         })
+     }
+@@ -325,6 +326,7 @@ impl App {
+             space: crate::project::layout_key(machine.as_deref(), workspace_id),
+             fallback: self.projection.layouts.get(tab_id)?.root.clone()?,
+             incarnations: self.incarnations(),
++            occupied: crate::placement::occupied_tabs(&self.view),
+             change,
+         })
+     }
+diff --git a/crates/hc-tui/src/lib.rs b/crates/hc-tui/src/lib.rs
+index 9e80434..9d9076c 100644
+--- a/crates/hc-tui/src/lib.rs
++++ b/crates/hc-tui/src/lib.rs
+@@ -70,6 +70,7 @@ pub mod layout;
+ pub mod nesting;
+ 
+ pub mod operations;
++pub(crate) mod placement;
+ pub mod popup_size;
+ pub mod structure;
+ 
+diff --git a/crates/hc-tui/src/operations/action_tests.rs b/crates/hc-tui/src/operations/action_tests.rs
+index c0236f5..a5c0013 100644
+--- a/crates/hc-tui/src/operations/action_tests.rs
++++ b/crates/hc-tui/src/operations/action_tests.rs
+@@ -156,6 +156,7 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
+                 space: space_key.into(),
+                 fallback: crate::structure::Tree::pane("pending-created-terminal"),
+                 incarnations: BTreeMap::new(),
++                occupied: BTreeSet::new(),
+                 change: Change::NewTab {
+                     terminal: String::new(),
+                     name: String::new(),
+diff --git a/crates/hc-tui/src/operations/backoff.rs b/crates/hc-tui/src/operations/backoff.rs
+new file mode 100644
+index 0000000..04df442
+--- /dev/null
++++ b/crates/hc-tui/src/operations/backoff.rs
+@@ -0,0 +1,38 @@
++//! Pauses between compare-and-swap attempts. Writers that lose to each other
++//! and retry at once keep colliding; random, growing pauses spread them out.
++use std::hash::{BuildHasher, RandomState};
++use std::time::Duration;
++use tokio::time::Instant;
++
++/// How long a write keeps retrying. An action's own deadline is longer, so
++/// a lost race is reported as one and not as a timeout.
++const RETRY_FOR: Duration = Duration::from_secs(3);
++const FIRST: Duration = Duration::from_millis(4);
++const LONGEST: Duration = Duration::from_millis(100);
++
++pub(crate) struct Backoff {
++    until: Instant,
++    longest: Duration,
++}
++
++impl Backoff {
++    pub(crate) fn new() -> Self {
++        Self {
++            until: Instant::now() + RETRY_FOR,
++            longest: FIRST,
++        }
++    }
++
++    /// Waits before the next attempt; `false` once there is no time for one.
++    pub(crate) async fn pause(&mut self) -> bool {
++        // A fresh `RandomState` hashes the same input differently each time.
++        let share = RandomState::new().hash_one(0_u8) as u32;
++        let wait = self.longest.mul_f64(f64::from(share) / f64::from(u32::MAX));
++        self.longest = (self.longest * 2).min(LONGEST);
++        if Instant::now() + wait >= self.until {
++            return false;
++        }
++        tokio::time::sleep(wait).await;
++        true
++    }
++}
+diff --git a/crates/hc-tui/src/operations/creation_tests.rs b/crates/hc-tui/src/operations/creation_tests.rs
+index 6f4e6ba..1dbee8b 100644
+--- a/crates/hc-tui/src/operations/creation_tests.rs
++++ b/crates/hc-tui/src/operations/creation_tests.rs
+@@ -251,6 +251,7 @@ fn tab_movement_wraps_and_removes_closed_ids_but_preserves_new_concurrent_tabs()
+         tab: "0:/a".into(),
+         fallback: Tree::pane("t1"),
+         incarnations: BTreeMap::new(),
++        occupied: BTreeSet::new(),
+         change: Change::MoveTab {
+             tab_id: "a".into(),
+             direction: -1,
+diff --git a/crates/hc-tui/src/operations/edit.rs b/crates/hc-tui/src/operations/edit.rs
+index 3054ea9..228f940 100644
+--- a/crates/hc-tui/src/operations/edit.rs
++++ b/crates/hc-tui/src/operations/edit.rs
+@@ -31,6 +31,9 @@ pub struct Edit {
+     /// Current published membership, used only when no override exists.
+     pub fallback: Tree,
+     pub incarnations: std::collections::BTreeMap<String, u64>,
++    /// The tabs that hold a terminal in the inventory this edit was made
++    /// from. A stored tab that is not among them may be dead.
++    pub occupied: BTreeSet<String>,
+     pub change: Change,
+ }
+ 
+@@ -326,13 +329,20 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
+ 
+ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
+     document.closed.insert(terminal.to_owned(), created_ms);
++    take_out(document, &BTreeSet::from([terminal.to_owned()]));
++}
++
++/// Take `gone` out of every tab. What pointed at one of them moves to a pane
++/// that is left in the same tab.
++pub(super) fn take_out(document: &mut Document, gone: &BTreeSet<String>) {
++    let is_gone = |id: &Option<String>| id.as_ref().is_some_and(|id| gone.contains(id));
+     let mut replacement = None;
+     for tab in document.tabs.values_mut() {
+         if let Some(root) = &tab.root {
+-            tab.root = root.retain(&|id| id != terminal);
++            tab.root = root.retain(&|id| !gone.contains(id));
+         }
+-        let contains_focus = tab.focused.as_deref() == Some(terminal);
+-        if tab.focused.as_deref() == Some(terminal) {
++        let shared_focus = is_gone(&tab.focused) && tab.focused == document.focus;
++        if is_gone(&tab.focused) {
+             tab.focused = tab
+                 .previous
+                 .clone()
+@@ -347,14 +357,14 @@ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
+                         .and_then(|r| r.terminals().first().cloned())
+                 });
+         }
+-        if contains_focus {
++        if shared_focus {
+             replacement = tab.focused.clone();
+         }
+-        if tab.zoomed.as_deref() == Some(terminal) {
++        if is_gone(&tab.zoomed) {
+             tab.zoomed = None;
+         }
+     }
+-    if document.focus.as_deref() == Some(terminal) {
++    if is_gone(&document.focus) {
+         document.focus = replacement;
+     }
+ }
+diff --git a/crates/hc-tui/src/operations/herdr_app.rs b/crates/hc-tui/src/operations/herdr_app.rs
+index 9c6d1e0..c3dd1f3 100644
+--- a/crates/hc-tui/src/operations/herdr_app.rs
++++ b/crates/hc-tui/src/operations/herdr_app.rs
+@@ -9,7 +9,6 @@ use serde_json::{Value, json};
+ use std::time::Duration;
+ 
+ const REGISTER_TIMEOUT: Duration = Duration::from_secs(4);
+-const MAX_ATTEMPTS: usize = 8;
+ const MAX_DOC_BYTES: usize = 1024 * 1024;
+ 
+ pub(super) struct Registration {
+@@ -30,7 +29,8 @@ pub(super) async fn register(client: &Client, reg: Registration) -> Result<(), S
+ }
+ 
+ async fn register_inner(client: &Client, reg: &Registration) -> Result<(), String> {
+-    for _ in 0..MAX_ATTEMPTS {
++    let mut backoff = super::Backoff::new();
++    loop {
+         let current = client
+             .doc_get(DocGetParams {
+                 name: "herdr-app".into(),
+@@ -57,12 +57,13 @@ async fn register_inner(client: &Client, reg: &Registration) -> Result<(), Strin
+             Err(CallError::Rpc(error))
+                 if error.is_kind(hc_proto::jsonrpc::error_kind::CONFLICT) =>
+             {
+-                continue;
++                if !backoff.pause().await {
++                    return Err("herdr-app kept changing; registration skipped".into());
++                }
+             }
+             Err(error) => return Err(format!("herdr-app write failed: {error}")),
+         }
+     }
+-    Err("herdr-app kept changing; registration skipped".into())
+ }
+ 
+ /// Returns `Ok(Some(patched))` when a write is needed, `Ok(None)` when the
+diff --git a/crates/hc-tui/src/operations/herdr_app_tests.rs b/crates/hc-tui/src/operations/herdr_app_tests.rs
+index edc32fd..2ee5186 100644
+--- a/crates/hc-tui/src/operations/herdr_app_tests.rs
++++ b/crates/hc-tui/src/operations/herdr_app_tests.rs
+@@ -178,6 +178,7 @@ async fn create_remote_workspace_registers_herdr_app_with_machine_routing() {
+                 space: space_key,
+                 fallback: crate::structure::Tree::pane("pending"),
+                 incarnations: BTreeMap::new(),
++                occupied: BTreeSet::new(),
+                 change: Change::NewTab {
+                     terminal: String::new(),
+                     name: String::new(),
+@@ -255,6 +256,7 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
+                 space: space_key.into(),
+                 fallback: crate::structure::Tree::pane("pending"),
+                 incarnations: BTreeMap::new(),
++                occupied: BTreeSet::new(),
+                 change: Change::NewTab {
+                     terminal: String::new(),
+                     name: String::new(),
+diff --git a/crates/hc-tui/src/operations/mod.rs b/crates/hc-tui/src/operations/mod.rs
+index 7833c5a..c7ece3c 100644
+--- a/crates/hc-tui/src/operations/mod.rs
++++ b/crates/hc-tui/src/operations/mod.rs
+@@ -1,10 +1,12 @@
+ //! Bounded, owned RPC work. Only CAS conflicts rebase and retry; ambiguous
+ //! writes and terminal creation are never automatically replayed.
+ mod adoption;
++mod backoff;
+ mod default_workspace;
+ mod edit;
+ mod herdr_app;
+ mod keep;
++mod prune;
+ mod rebase;
+ mod rpc;
+ mod rpc_actions;
+@@ -12,6 +14,7 @@ mod worktree;
+ mod worktree_submodules;
+ 
+ use crate::structure::Document;
++pub(crate) use backoff::Backoff;
+ pub use edit::{Change, Edit, LocalLayoutEffect, tab_key};
+ use hc_proto::{terminal::RunParams, watch::OpenRpc};
+ use std::collections::{BTreeMap, BTreeSet};
+diff --git a/crates/hc-tui/src/operations/prune.rs b/crates/hc-tui/src/operations/prune.rs
+new file mode 100644
+index 0000000..92e6f46
+--- /dev/null
++++ b/crates/hc-tui/src/operations/prune.rs
+@@ -0,0 +1,160 @@
++//! Take dead panes out of the stored layout, in a write that is made anyway.
++//!
++//! A program that ends by itself leaves its pane in the stored trees: no
++//! client closed it, and clients only leave it out of what they draw. Left
++//! there, a tab nests one level deeper with every split until it is full, and
++//! the document grows with every tab a script opened.
++//!
++//! Only the core knows that a terminal is gone for good. It counts terminal
++//! numbers up and never gives one out twice, so `not_found` stays true. A
++//! finished or kept terminal can come back and a machine that does not answer
++//! says nothing: both keep their place.
++use super::*;
++use crate::project::machine_of;
++use crate::structure::is_opaque_id;
++use hc_proto::client::{CallError, Client};
++use hc_proto::terminal::TerminalParams;
++use std::time::Duration;
++use tokio::sync::Mutex;
++
++/// What the lookups of one attempt may take. Panes not asked about in time
++/// stay for a later write.
++const LOOKUPS: Duration = Duration::from_millis(500);
++
++/// What the core answered during one action, over all of its attempts.
++pub(super) struct Prune<'a> {
++    client: &'a Client,
++    answers: Mutex<Answers>,
++}
++
++#[derive(Default)]
++struct Answers {
++    asked: BTreeSet<String>,
++    gone: BTreeSet<String>,
++    /// A lookup ran out of time: the next ones would too.
++    stopped: bool,
++}
++
++/// The core removed the terminal and will not bring it back.
++pub(super) fn removed(error: &CallError) -> bool {
++    error.is_not_found() || error.is_kind("removed")
++}
++
++impl<'a> Prune<'a> {
++    pub(super) fn new(client: &'a Client) -> Self {
++        Self {
++            client,
++            answers: Mutex::default(),
++        }
++    }
++
++    /// Prunes `document` before `edit` changes it. The tab `edit` is about
++    /// comes first and always stays, as do its name and place in the order.
++    pub(super) async fn apply(&self, document: &mut Document, edit: &Edit) {
++        if self.client.explain_unavailable("terminal.get").is_some() {
++            return;
++        }
++        let (tab, space) = rebase::canonical(document, &edit.tab, &edit.space);
++        let mut answers = self.answers.lock().await;
++        let until = tokio::time::Instant::now() + LOOKUPS;
++        for terminal in unknown(document, edit, &tab) {
++            if answers.stopped || !answers.asked.insert(terminal.clone()) {
++                continue;
++            }
++            let lookup = self.client.terminal_get(TerminalParams {
++                terminal: terminal.clone(),
++                caller: None,
++            });
++            match tokio::time::timeout_at(until, lookup).await {
++                Ok(Err(error)) if removed(&error) => {
++                    answers.gone.insert(terminal);
++                }
++                Ok(_) => {}
++                Err(_) => answers.stopped = true,
++            }
++        }
++        if !answers.gone.is_empty() {
++            edit::take_out(document, &answers.gone);
++        }
++        drop_empty_tabs(document, edit, (&tab, &space));
++    }
++}
++
++/// Whether the client that made `edit` sees `machine`'s terminals. One that is
++/// not connected would only cost time, and its panes may all be alive.
++fn sees(edit: &Edit, machine: Option<&str>) -> bool {
++    machine.is_none()
++        || edit
++            .incarnations
++            .keys()
++            .any(|terminal| machine_of(terminal) == machine)
++}
++
++/// Stored panes the client does not know, those of `tab` first.
++fn unknown(document: &Document, edit: &Edit, tab: &str) -> Vec<String> {
++    let first = document.tabs.get(tab);
++    let rest = document.tabs.iter().filter(|(key, _)| *key != tab);
++    first
++        .into_iter()
++        .chain(rest.map(|(_, layout)| layout))
++        .filter_map(|layout| layout.root.as_ref())
++        .flat_map(crate::structure::Tree::terminals)
++        .filter(|id| !edit.incarnations.contains_key(id) && sees(edit, machine_of(id)))
++        .collect()
++}
++
++/// Drops tabs without a pane, and workspaces without a tab, whose identity is
++/// one hc-tui made up: no other terminal can ever carry it. A tab or workspace
++/// labelled by hand keeps its name and order for the next one of that label.
++fn drop_empty_tabs(document: &mut Document, edit: &Edit, (tab, space): (&str, &str)) {
++    let dead = document
++        .tabs
++        .iter()
++        .filter(|(key, layout)| {
++            layout.root.is_none()
++                && key.as_str() != tab
++                && !edit.occupied.contains(*key)
++                && sees(edit, machine_of_key(key))
++        })
++        .filter_map(|(key, _)| Some((key.clone(), generated_tab(key)?.to_owned())))
++        .collect::<Vec<_>>();
++    for (key, home) in dead {
++        document.tabs.remove(&key);
++        if document.active.get(&home) == Some(&key) {
++            document.active.remove(&home);
++        }
++        if let Some(order) = document.order.get_mut(&home) {
++            order.retain(|id| edit::local_key(&key) != Some(id));
++        }
++        let tabs = format!("{home}/tab:");
++        let used = home == space
++            || document.tabs.keys().any(|key| key.starts_with(&tabs))
++            || edit.occupied.iter().any(|key| key.starts_with(&tabs));
++        if !used && generated(&home, "space") {
++            document.order.remove(&home);
++            document.active.remove(&home);
++            document.adoptions.remove(&home);
++        }
++    }
++}
++
++/// The key of the workspace of a tab whose identity hc-tui generated.
++fn generated_tab(key: &str) -> Option<&str> {
++    generated(key, "tab").then(|| key.rsplit_once("/tab:").map(|(space, _)| space))?
++}
++
++/// Whether the last part of a layout key is a generated `kind` identity.
++fn generated(key: &str, kind: &str) -> bool {
++    key.rsplit_once(&format!("/{kind}:32:"))
++        .is_some_and(|(_, raw)| is_opaque_id(raw))
++}
++
++fn machine_of_key(key: &str) -> Option<&str> {
++    let (length, tail) = key.split_once(':')?;
++    tail.get(..length.parse().ok()?)
++        .filter(|machine| !machine.is_empty())
++}
++
++#[cfg(test)]
++#[path = "prune_tests.rs"]
++mod tests;
+diff --git a/crates/hc-tui/src/operations/prune_tests.rs b/crates/hc-tui/src/operations/prune_tests.rs
+new file mode 100644
+index 0000000..7a50204
+--- /dev/null
++++ b/crates/hc-tui/src/operations/prune_tests.rs
+@@ -0,0 +1,174 @@
++use super::super::tests::{edit, hello, request, store};
++use super::*;
++use crate::structure::{Adoption, TabLayout, Tree};
++use crate::testcore::{self, FakeCore};
++use hc_proto::frame::Frame;
++use serde_json::{Value, json};
++
++const TAB: &str = "0:/space:4:work/tab:3:tab";
++const DEAD: &str = "0123456789abcdef0123456789abcdef";
++const ALIVE: &str = "fedcba9876543210fedcba9876543210";
++
++/// Runs `change` against a core that stores `document`, and returns what was
++/// written and which terminals were asked about. `answer` is the state of a
++/// terminal the core still has, or the kind of the error.
++async fn write(
++    edit: Edit,
++    document: &Document,
++    answer: fn(&str) -> Result<&'static str, &'static str>,
++) -> (Document, Vec<String>) {
++    let (mut store, mut core) = store();
++    let stored = serde_json::to_value(document).unwrap();
++    let server = tokio::spawn(async move {
++        hello(&mut core, &["doc.get", "doc.set", "terminal.get"]).await;
++        let mut asked = Vec::new();
++        loop {
++            let call = core.read_request().await;
++            match call["method"].as_str().unwrap() {
++                "doc.get" => {
++                    core.reply(&call["id"], json!({"version": 4, "value": stored}))
++                        .await
++                }
++                "terminal.get" => {
++                    let id = call["params"]["terminal"].as_str().unwrap().to_owned();
++                    reply(&mut core, &call, &id, answer(&id)).await;
++                    asked.push(id);
++                }
++                "doc.set" => {
++                    core.reply(&call["id"], json!({"version": 5})).await;
++                    let value = call["params"]["value"].clone();
++                    return (Document::decode(value).unwrap(), asked);
++                }
++                other => panic!("unexpected call {other}"),
++            }
++        }
++    });
++    store.submit(request(Action::Edit(edit))).unwrap();
++    let outcome = tokio::time::timeout(testcore::DEADLINE, store.results.recv()).await;
++    assert!(outcome.unwrap().unwrap().is_ok());
++    server.await.unwrap()
++}
++
++async fn reply(core: &mut FakeCore, call: &Value, id: &str, answer: Result<&str, &str>) {
++    match answer {
++        Ok(state) => {
++            let mut record = testcore::minimal_terminal();
++            record["address"] = json!(id);
++            record["state"] = json!(state);
++            core.reply(&call["id"], record).await;
++        }
++        Err(kind) => {
++            let error = json!({"jsonrpc": "2.0", "id": call["id"], "error":
++                {"code": -32000, "message": kind, "data": {"kind": kind}}});
++            core.send(&Frame::data(0, serde_json::to_vec(&error).unwrap()).encode())
++                .await;
++        }
++    }
++}
++
++fn panes(ids: &[&str]) -> Option<Tree> {
++    let ids = ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
++    Tree::balanced(&ids, true)
++}
++
++fn tab(ids: &[&str]) -> TabLayout {
++    TabLayout {
++        root: panes(ids),
++        ..Default::default()
++    }
++}
++
++fn names_the_tab(known: &[&str]) -> Edit {
++    let mut edit = edit(Change::Name("renamed".into()));
++    edit.incarnations = known.iter().map(|id| ((*id).to_owned(), 1)).collect();
++    edit
++}
++
++#[tokio::test]
++async fn only_panes_the_core_removed_leave_the_tree() {
++    let mut document = Document {
++        focus: Some("t2".into()),
++        ..Default::default()
++    };
++    let stored = ["t1", "t2", "t3", "host-a/t4", "host-a/t5", "host-b/t6"];
++    let layout = TabLayout {
++        focused: Some("t2".into()),
++        zoomed: Some("t2".into()),
++        ..tab(&stored)
++    };
++    document.tabs.insert(TAB.into(), layout);
++    // t2 and host-a/t4 are gone; t3 is finished and may be started again;
++    // host-a does not answer for t5; host-b is not connected at all.
++    let edit = names_the_tab(&["t1", "host-a/t1"]);
++    let (written, asked) = write(edit, &document, |id| match id {
++        "t3" => Ok("finished"),
++        "host-a/t5" => Err("unavailable"),
++        _ => Err("not_found"),
++    })
++    .await;
++    let layout = &written.tabs[TAB];
++    assert_eq!(
++        layout.root.as_ref().unwrap().terminals(),
++        ["t1", "t3", "host-a/t5", "host-b/t6"]
++    );
++    assert_eq!(layout.focused.as_deref(), Some("t1"));
++    assert_eq!(layout.zoomed, None);
++    assert_eq!(written.focus.as_deref(), Some("t1"));
++    assert_eq!(asked, ["t2", "t3", "host-a/t4", "host-a/t5"]);
++}
++
++#[tokio::test]
++async fn a_dead_tab_goes_when_nothing_can_come_back_under_its_identity() {
++    let space = |raw: &str| format!("0:/space:{}:{raw}", raw.len());
++    let tab_of = |space: &str, raw: &str| format!("{space}/tab:{}:{raw}", raw.len());
++    let id = |key: &str| edit::local_key(key).unwrap().to_owned();
++    let (work, dead, alive) = (space("work"), space(DEAD), space(ALIVE));
++    let mut document = Document::default();
++    // One tab each: gone with its pane, alive, labelled by hand, and saved
++    // without the pane that is labelled into it.
++    let entries = [
++        (tab_of(&work, DEAD), "t2"),
++        (tab_of(&work, ALIVE), "t3"),
++        (tab_of(&work, "tests"), "t4"),
++        (tab_of(&dead, DEAD), "t5"),
++        (tab_of(&alive, ALIVE), "t6"),
++        (tab_of(&alive, DEAD), "t7"),
++    ];
++    for (key, terminal) in &entries {
++        document.tabs.insert(key.clone(), tab(&[terminal]));
++        let home = key.rsplit_once("/tab:").unwrap().0.to_owned();
++        document.active.insert(home.clone(), key.clone());
++        document.order.entry(home).or_default().push(id(key));
++    }
++    for (home, raw) in [(&dead, DEAD), (&alive, ALIVE)] {
++        let adoption = Adoption {
++            space: raw.into(),
++            ..Default::default()
++        };
++        document.adoptions.insert(home.clone(), adoption);
++    }
++    let mut edit = names_the_tab(&["t1", "t3"]);
++    edit.occupied.insert(tab_of(&alive, ALIVE));
++    let (written, _) = write(edit, &document, |_| Err("not_found")).await;
++    let left = written.tabs.keys().map(String::as_str).collect::<Vec<_>>();
++    let mut kept = vec![
++        TAB.to_owned(),
++        tab_of(&work, ALIVE),
++        tab_of(&work, "tests"),
++        tab_of(&alive, ALIVE),
++    ];
++    kept.sort();
++    assert_eq!(left, kept);
++    let tabs = [tab_of(&work, ALIVE), tab_of(&work, "tests")];
++    assert_eq!(written.order[&work], tabs.map(|key| id(&key)));
++    assert_eq!(written.order[&alive], [id(&tab_of(&alive, ALIVE))]);
++    assert!(!written.active.contains_key(&alive), "its tab is gone");
++    for section in [
++        written.order.contains_key(&dead),
++        written.active.contains_key(&dead),
++        written.adoptions.contains_key(&dead),
++    ] {
++        assert!(!section, "nothing of the dead workspace stays");
++    }
++    assert!(written.adoptions.contains_key(&alive));
++}
+diff --git a/crates/hc-tui/src/operations/rpc.rs b/crates/hc-tui/src/operations/rpc.rs
+index 355afae..e0e2fbe 100644
+--- a/crates/hc-tui/src/operations/rpc.rs
++++ b/crates/hc-tui/src/operations/rpc.rs
+@@ -1,3 +1,4 @@
++use super::prune::Prune;
+ use super::*;
+ use hc_proto::{
+     client::{CallError, Client},
+@@ -21,7 +22,8 @@ async fn update_with<F>(client: &Client, apply: impl Fn(Document) -> F) -> Resul
+ where
+     F: Future<Output = Result<Document, String>>,
+ {
+-    for _ in 0..8 {
++    let mut backoff = Backoff::new();
++    loop {
+         let current = client
+             .doc_get(DocGetParams {
+                 name: "hc-tui".into(),
+@@ -56,7 +58,9 @@ where
+             Err(CallError::Rpc(error))
+                 if error.is_kind(hc_proto::jsonrpc::error_kind::CONFLICT) =>
+             {
+-                continue;
++                if !backoff.pause().await {
++                    return Err("Layout kept changing; retry the action".into());
++                }
+             }
+             Err(error) => {
+                 return Err(format!(
+@@ -65,11 +69,16 @@ where
+             }
+         }
+     }
+-    Err("Layout kept changing; retry the action".into())
+ }
+ 
+-async fn apply_edit(client: &Client, edit: &Edit, document: &mut Document) -> Result<(), String> {
++async fn apply_edit(
++    client: &Client,
++    prune: &Prune<'_>,
++    edit: &Edit,
++    document: &mut Document,
++) -> Result<(), String> {
+     let Change::Ratio { expected, .. } = &edit.change else {
++        prune.apply(document, edit).await;
+         return edit.apply(document);
+     };
+     let (tab, _) = rebase::canonical(document, &edit.tab, &edit.space);
+@@ -97,7 +106,7 @@ async fn apply_edit(client: &Client, edit: &Edit, document: &mut Document) -> Re
+             .await
+         {
+             Ok(record) => record.state == "finished",
+-            Err(error) => error.is_not_found() || error.is_kind("removed"),
++            Err(error) => super::prune::removed(&error),
+         };
+         if !confirmed {
+             // An extra live or unverified leaf means the topology cannot match.
+@@ -120,6 +129,7 @@ pub(super) async fn run(
+     if request.core.is_empty() || client.core().id != request.core {
+         return Err("Core identity changed; wait for the inventory to reconnect".into());
+     }
++    let prune = Prune::new(client);
+     if matches!(&request.action, Action::Create(_) | Action::Close { .. }) {
+         if !client.capabilities().has_method("doc.set") {
+             return Err("Core does not offer doc.set".into());
+@@ -131,8 +141,9 @@ pub(super) async fn run(
+             })
+             .await
+             .map_err(|e| e.to_string())?;
+-        let document = Document::decode(current.value)?;
++        let mut document = Document::decode(current.value)?;
+         if let Action::Create(creation) = &request.action {
++            prune.apply(&mut document, &creation.edit).await;
+             validate_creation(creation, &document)?;
+         }
+     }
+@@ -191,9 +202,9 @@ pub(super) async fn run(
+         Action::Edit(edit) => {
+             let local_effect = edit.local_effect();
+             update_with(client, |mut document| {
+-                let edit = &edit;
++                let (edit, prune) = (&edit, &prune);
+                 async move {
+-                    apply_edit(client, edit, &mut document).await?;
++                    apply_edit(client, prune, edit, &mut document).await?;
+                     Ok(document)
+                 }
+             })
+@@ -204,7 +215,7 @@ pub(super) async fn run(
+             })
+         }
+         Action::Create(mut creation) => {
+-            let Some(terminal) = start_terminal(client, &mut creation).await? else {
++            let Some(terminal) = start_terminal(client, &prune, &mut creation).await? else {
+                 return Ok(Outcome::Done);
+             };
+             let raw_space_label = creation.params.labels.get("herdr.space").cloned();
+@@ -222,7 +233,7 @@ pub(super) async fn run(
+             }
+             let address = terminal.address.clone();
+             let cwd = terminal.cwd.clone();
+-            let mut edit = creation.edit;
++            let mut edit = creation.edit.clone();
+             match &mut edit.change {
+                 Change::Split { terminal: id, .. } | Change::NewTab { terminal: id, .. } => {
+                     *id = terminal.address
+@@ -233,34 +244,13 @@ pub(super) async fn run(
+                 Change::NewTab { name, .. } => Some(name.clone()),
+                 _ => None,
+             };
+-            let is_new_tab = tab_name.is_some();
+-            let mut written = update(client, |document| {
+-                edit.apply(document)?;
+-                super::default_workspace::release(document, &edit.space);
+-                if let Some(proposal) = &creation.space_adoption {
+-                    document
+-                        .adoptions
+-                        .entry(edit.space.clone())
+-                        .or_insert_with(|| proposal.clone());
+-                }
+-                if is_new_tab {
+-                    let order = document
+-                        .order
+-                        .entry(edit.space.clone())
+-                        .or_insert_with(|| creation.order.clone());
+-                    for id in &creation.order {
+-                        if !order.contains(id) {
+-                            order.push(id.clone());
+-                        }
+-                    }
+-                    let id = edit::local_key(&edit.tab)
+-                        .ok_or("Invalid tab identity")?
+-                        .to_owned();
+-                    if !order.contains(&id) {
+-                        order.push(id);
+-                    }
++            let mut written = update_with(client, |mut document| {
++                let (creation, edit, prune) = (&creation, &edit, &prune);
++                async move {
++                    prune.apply(&mut document, edit).await;
++                    place(&mut document, creation, edit)?;
++                    Ok(document)
+                 }
+-                Ok(())
+             })
+             .await?;
+             written.local_effect = LocalLayoutEffect {
+@@ -434,27 +424,57 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
+     }
+ }
+ 
++/// Store the place of the terminal a creation started. `edit` names it.
++fn place(document: &mut Document, creation: &Creation, edit: &Edit) -> Result<(), String> {
++    edit.apply(document)?;
++    super::default_workspace::release(document, &edit.space);
++    if let Some(proposal) = &creation.space_adoption {
++        document
++            .adoptions
++            .entry(edit.space.clone())
++            .or_insert_with(|| proposal.clone());
++    }
++    if matches!(edit.change, Change::NewTab { .. }) {
++        let order = document
++            .order
++            .entry(edit.space.clone())
++            .or_insert_with(|| creation.order.clone());
++        let id = edit::local_key(&edit.tab).ok_or("Invalid tab identity")?;
++        for id in creation.order.iter().map(String::as_str).chain([id]) {
++            if !order.iter().any(|known| known == id) {
++                order.push(id.to_owned());
++            }
++        }
++    }
++    Ok(())
++}
++
+ /// Start the new terminal. `None`: this was to be the default workspace, and
+ /// another client is creating it or the core is no longer empty.
+ async fn start_terminal(
+     client: &Client,
++    prune: &Prune<'_>,
+     creation: &mut Creation,
+ ) -> Result<Option<Terminal>, String> {
+     let Some(known) = &creation.only_if_empty else {
+-        return spawn(client, creation).await.map(Some);
++        return spawn(client, prune, creation).await.map(Some);
+     };
+     let space = creation.edit.space.clone();
+     if !super::default_workspace::claim(client, &space, known).await? {
+         return Ok(None);
+     }
+-    let spawned = spawn(client, creation).await;
++    let spawned = spawn(client, prune, creation).await;
+     if spawned.is_err() {
+         super::default_workspace::abandon(client, &space).await;
+     }
+     spawned.map(Some)
+ }
+ 
+-async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, String> {
++async fn spawn(
++    client: &Client,
++    prune: &Prune<'_>,
++    creation: &mut Creation,
++) -> Result<Terminal, String> {
+     super::adoption::prepare(client, creation).await?;
+     let current = client
+         .doc_get(DocGetParams {
+@@ -463,7 +483,9 @@ async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, Str
+         })
+         .await
+         .map_err(|e| e.to_string())?;
+-    validate_creation(creation, &Document::decode(current.value)?)?;
++    let mut document = Document::decode(current.value)?;
++    prune.apply(&mut document, &creation.edit).await;
++    validate_creation(creation, &document)?;
+     client
+         .terminal_run(creation.params.clone())
+         .await
+diff --git a/crates/hc-tui/src/operations/tests.rs b/crates/hc-tui/src/operations/tests.rs
+index 2cf7486..0f2cb5c 100644
+--- a/crates/hc-tui/src/operations/tests.rs
++++ b/crates/hc-tui/src/operations/tests.rs
+@@ -37,6 +37,7 @@ pub(super) fn edit(change: Change) -> Edit {
+         space: "0:/space:4:work".into(),
+         fallback: Tree::pane("t1"),
+         incarnations: BTreeMap::new(),
++        occupied: BTreeSet::new(),
+         change,
+     }
+ }
+diff --git a/crates/hc-tui/src/placement/mod.rs b/crates/hc-tui/src/placement/mod.rs
+new file mode 100644
+index 0000000..ddf91a3
+--- /dev/null
++++ b/crates/hc-tui/src/placement/mod.rs
+@@ -0,0 +1,17 @@
++//! What a layout edit is built from: facts read from one published view.
++use crate::project::layout_key;
++use hc_proto::watch::View;
++use std::collections::BTreeSet;
++
++/// The layout key of every tab a terminal is labelled into.
++pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
++    let terminals = view.inventory.terminals().values();
++    terminals
++        .map(|terminal| {
++            let (space, _) = crate::project::space_of(terminal);
++            let tab = crate::project::tab_key_of(terminal);
++            let machine = crate::project::machine_of(&terminal.address);
++            layout_key(machine, &format!("{space}/{tab}"))
++        })
++        .collect()
++}
+diff --git a/docs/layout.md b/docs/layout.md
+index 63d5e6f..8ff34f6 100644
+--- a/docs/layout.md
++++ b/docs/layout.md
+@@ -16,7 +16,8 @@ saved trees, stale/cross-tab members are pruned for display, and closed records
+ suppress the matching inventory incarnation.
+ 
+ Each edit reads the latest document and uses versioned `doc.set`. Explicit CAS
+-conflicts reread and reapply the intention, up to eight attempts. Concurrent
++conflicts reread and reapply the intention for up to three seconds, with random,
++growing pauses (100 ms at most) so that many writers do not keep colliding. Concurrent
+ splits and unrelated opaque fields survive. Split drags carry the original
+ topology so a collapsed tree cannot redirect a positional path. On a mismatch,
+ the drag checks extra leaves in the saved tree with `terminal.get` on each CAS
+@@ -26,6 +27,18 @@ and failed lookups that do not confirm absence are kept. A confirmed write is
+ retained over older watcher publications and fenced to the core ID.
+ Shared focus follows subsequent document publications without echo writes.
+ 
++A program that ends by itself leaves its pane in the stored tree. The next edit
++or creation removes it in the same write.
++It asks the core about every stored pane its client does not know, the edited
++tab first, for at most half a second per attempt, and removes only those the
++core reports as removed: a core never gives a terminal number out twice, so they
++cannot come back. Finished and kept terminals can, and the panes of a machine that
++is not connected or does not answer may be alive; all of them stay. A tab without
++a pane is dropped too, with its place in the order, and so is a workspace without a
++tab, with its name, but only when hc-tui generated the identity (32 hex digits).
++A tab or workspace labelled by hand (`herdr.tab=tests`) keeps its name and
++position for the next terminal with that label.
++
+ **External focus requests (hc-tui only).** A program in the session can move
+ focus by writing a `schema: 1` request with a new, non-empty string `id` to the
+ connected core's `hc-tui-focus` document (`doc.set`). `hc-tui` watches that

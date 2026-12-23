@@ -1,0 +1,367 @@
+feat(sidebar): name a pane by its manual label first
+
+A pane renamed by hand kept showing the title its program reports in the
+sidebar and on the pane border, while the navigator showed the label. The
+label now comes first everywhere. This differs from herdr 0.9.5 on purpose;
+panes without a label are unchanged.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 41d1e19..84485e9 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -13,6 +13,10 @@ All notable changes to hc-tui are documented here. The format follows
+ - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
+ - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
+ 
++### Changed
++
++- A label given to a pane by hand now names it before the title its program reports, in the sidebar's `pane` token, on the pane border and in `workspace_tab_rows` agent rows, as the navigator already did. herdr 0.9.5 shows the reported title first there. Panes without a label and hidden workers are unchanged.
++
+ ### Fixed
+ 
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
+diff --git a/crates/hc-tui/src/app/pane_geometry.rs b/crates/hc-tui/src/app/pane_geometry.rs
+index b1324bb..705af59 100644
+--- a/crates/hc-tui/src/app/pane_geometry.rs
++++ b/crates/hc-tui/src/app/pane_geometry.rs
+@@ -140,7 +140,8 @@ pub(crate) fn pane_inner(app: &mut App, cols: u16, rows: u16) -> Rect {
+     inner_for(pane, info, app.shell.pane_scrollbars).0
+ }
+ 
+-// Derived from herdr src/terminal/state.rs::border_label (Apache-2.0).
++// Derived from herdr src/terminal/state.rs::border_label (Apache-2.0); the order
++// of label and reported title is hc-tui's own (`chrome::pane_name`).
+ pub(super) fn border_label(app: &App, id: &str) -> Option<String> {
+     let agent = app
+         .projection
+@@ -158,15 +159,15 @@ pub(super) fn border_label(app: &App, id: &str) -> Option<String> {
+             .map(|s| crate::sidebar::clean(&s.title))
+             .filter(|s| !s.is_empty()),
+     };
+-    reported_title
+-        .or_else(|| {
+-            app.projection
+-                .snapshot
+-                .panes
+-                .iter()
+-                .find(|p| p.pane_id == id)
+-                .and_then(|p| p.label.clone())
+-        })
++    let label = app
++        .projection
++        .snapshot
++        .panes
++        .iter()
++        .find(|p| p.pane_id == id)
++        .and_then(|p| p.label.as_deref());
++    crate::chrome::pane_name::pane_name(label, reported_title.as_deref())
++        .map(str::to_owned)
+         .or_else(|| {
+             app.shell
+                 .show_agent_labels_on_pane_borders
+diff --git a/crates/hc-tui/src/app/pane_geometry_selection_tests.rs b/crates/hc-tui/src/app/pane_geometry_selection_tests.rs
+index 1a4dca7..4456270 100644
+--- a/crates/hc-tui/src/app/pane_geometry_selection_tests.rs
++++ b/crates/hc-tui/src/app/pane_geometry_selection_tests.rs
+@@ -44,8 +44,6 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
+     term.status = Some(record("working", "root-app", "root-title"));
+     term.records
+         .insert("child".into(), record("error", "child-app", "child-title"));
+-    term.labels
+-        .insert("herdr.title".into(), "manual-title".into());
+     let mut app = app_with(term.clone());
+     let row = &app.projection.snapshot.agents[0];
+     assert_eq!(row.agent_status, AgentStatus::Working);
+@@ -53,17 +51,35 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
+     assert_eq!(row.title.as_deref(), Some("root-title"));
+     assert_eq!(border_label(&app, "t1").as_deref(), Some("root-title"));
+ 
+-    term.status.as_mut().unwrap().title.clear();
+-    replace(&mut app, 2, &term);
+-    assert_eq!(border_label(&app, "t1").as_deref(), Some("manual-title"));
+-
+     term.state = "finished".into();
+     term.pid = None;
+-    replace(&mut app, 3, &term);
++    replace(&mut app, 2, &term);
+     assert!(app.projection.snapshot.agents.is_empty());
+     assert_eq!(border_label(&app, "t1").as_deref(), Some("child-title"));
+ }
+ 
++#[tokio::test]
++async fn a_label_given_by_hand_names_the_border_before_the_reported_title() {
++    let mut term = agent("t1", "working");
++    term.status = Some(record("working", "root-app", "root-title"));
++    let title_label = |term: &mut CoreTerminal, label: &str| {
++        term.labels.insert("herdr.title".into(), label.into());
++    };
++    title_label(&mut term, "manual-title");
++    let mut app = app_with(term.clone());
++    assert_eq!(border_label(&app, "t1").as_deref(), Some("manual-title"));
++
++    // A blank label names nothing: the reported title shows.
++    title_label(&mut term, "  ");
++    replace(&mut app, 2, &term);
++    assert_eq!(border_label(&app, "t1").as_deref(), Some("root-title"));
++
++    title_label(&mut term, "manual-title");
++    term.status.as_mut().unwrap().title.clear();
++    replace(&mut app, 3, &term);
++    assert_eq!(border_label(&app, "t1").as_deref(), Some("manual-title"));
++}
++
+ #[tokio::test]
+ async fn unselected_completion_is_retained_and_acknowledged_for_the_agent() {
+     let mut term = agent("t1", "working");
+diff --git a/crates/hc-tui/src/chrome/agent_rows.rs b/crates/hc-tui/src/chrome/agent_rows.rs
+index a8903c3..46d20cd 100644
+--- a/crates/hc-tui/src/chrome/agent_rows.rs
++++ b/crates/hc-tui/src/chrome/agent_rows.rs
+@@ -338,10 +338,10 @@ pub(crate) fn agent_row(
+             workspace: naming.workspace.unwrap_or(&workspace.label),
+             tab: tab_label.filter(|_| !naming.hide_tab),
+             pane: naming.pane_and_titles.or_else(|| {
+-                agent
+-                    .title
+-                    .as_deref()
+-                    .or_else(|| pane.and_then(|pane| pane.label.as_deref()))
++                super::pane_name::pane_name(
++                    pane.and_then(|pane| pane.label.as_deref()),
++                    agent.title.as_deref(),
++                )
+             }),
+             agent_label,
+             terminal_title: naming.pane_and_titles.or(agent.terminal_title.as_deref()),
+diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
+index 7fd273d..c10ea40 100644
+--- a/crates/hc-tui/src/chrome/mod.rs
++++ b/crates/hc-tui/src/chrome/mod.rs
+@@ -50,6 +50,7 @@ pub(crate) mod navigator;
+ pub(crate) mod navigator_render;
+ pub(crate) mod notice_render;
+ pub mod palette;
++pub(crate) mod pane_name;
+ pub mod panes;
+ pub mod panes_draw;
+ pub(crate) mod popup_frame;
+diff --git a/crates/hc-tui/src/chrome/pane_name.rs b/crates/hc-tui/src/chrome/pane_name.rs
+new file mode 100644
+index 0000000..e173783
+--- /dev/null
++++ b/crates/hc-tui/src/chrome/pane_name.rs
+@@ -0,0 +1,21 @@
++//! hc-tui only: which of a pane's two names shows.
++
++/// The name a pane shows: the label given by hand (`herdr.title`), else the
++/// title its program reports.
++///
++/// herdr 0.9.5 reads them the other way round for the sidebar's `pane` token
++/// (`src/client/shell/agent_sidebar.rs`) and the pane border
++/// (`src/terminal/state.rs::border_label`), while its navigator puts the label
++/// first. Swapping the two here restores herdr's order.
++pub(crate) fn pane_name<'a>(
++    label: Option<&'a str>,
++    reported_title: Option<&'a str>,
++) -> Option<&'a str> {
++    label
++        .filter(|label| !label.trim().is_empty())
++        .or(reported_title)
++}
++
++#[cfg(test)]
++#[path = "pane_name_tests.rs"]
++mod tests;
+diff --git a/crates/hc-tui/src/chrome/pane_name_tests.rs b/crates/hc-tui/src/chrome/pane_name_tests.rs
+new file mode 100644
+index 0000000..876ddf2
+--- /dev/null
++++ b/crates/hc-tui/src/chrome/pane_name_tests.rs
+@@ -0,0 +1,66 @@
++//! A label given by hand names a pane before the title its program reports,
++//! wherever hc-tui shows the pane's name.
++
++use crate::chrome::agent_tree_fixture::{NEST, agent_rows, config_with_row, lines, row, worker};
++use crate::chrome::navigator::{NavigatorState, NavigatorTarget, navigator_rows};
++use crate::chrome::snapshot::ClientEndpointId;
++use crate::config::AgentPanelSortConfig::Spaces;
++use crate::config::AgentSidebarToken::{Pane, StateIcon};
++use crate::project::{Projection, project_with_options};
++use crate::sidebar::fixture::{agent, view};
++use hc_proto::terminal::Terminal;
++
++/// `t1` reports the title `reported`; `label` is its label, if any.
++fn titled(label: Option<&str>) -> Terminal {
++    let mut term = agent("t1", "working");
++    term.status.as_mut().unwrap().title = "reported".into();
++    term.labels.insert("herdr.space".into(), "acme-shop".into());
++    if let Some(label) = label {
++        term.labels.insert("herdr.title".into(), label.into());
++    }
++    term
++}
++
++fn projected(terms: Vec<Terminal>) -> Projection {
++    project_with_options(&view(terms, vec![]), Some("t1"), NEST)
++}
++
++/// The first line of `pane`'s agent row with the rows `state_icon pane`.
++fn sidebar(terms: Vec<Terminal>, pane: &str) -> String {
++    let shell = config_with_row(Spaces, false, vec![StateIcon, Pane]);
++    let snapshot = projected(terms).snapshot;
++    let rows = agent_rows(&snapshot, &shell);
++    lines(row(&rows, pane), &shell, 40).remove(0)
++}
++
++#[test]
++fn the_sidebar_pane_token_reads_the_label_then_the_reported_title() {
++    assert_eq!(sidebar(vec![titled(Some("by-hand"))], "t1"), " ● by-hand");
++    assert_eq!(sidebar(vec![titled(None)], "t1"), " ● reported");
++    assert_eq!(sidebar(vec![titled(Some("  "))], "t1"), " ● reported");
++}
++
++#[test]
++fn a_worker_keeps_its_own_name_whatever_its_label() {
++    let mut child = worker(("t2", "task-1"), "t1", Some("working"), "codex", 1);
++    child.labels.insert("herdr.title".into(), "by-hand".into());
++    let line = sidebar(vec![titled(None), child], "t2");
++    assert!(line.ends_with("task-1"), "{line:?}");
++}
++
++#[test]
++fn the_navigator_reads_the_label_then_the_reported_title() {
++    for (label, shown) in [(Some("by-hand"), "by-hand"), (None, "reported")] {
++        let endpoints = projected(vec![titled(label)]).endpoints;
++        let rows = navigator_rows(
++            &endpoints,
++            &ClientEndpointId::Local,
++            &NavigatorState::default(),
++        );
++        let pane = rows
++            .iter()
++            .find(|row| matches!(row.target, NavigatorTarget::Pane { .. }))
++            .unwrap();
++        assert_eq!(pane.label, shown);
++    }
++}
+diff --git a/crates/hc-tui/src/chrome/sidebar_tab_rows.rs b/crates/hc-tui/src/chrome/sidebar_tab_rows.rs
+index ae16359..0a01493 100644
+--- a/crates/hc-tui/src/chrome/sidebar_tab_rows.rs
++++ b/crates/hc-tui/src/chrome/sidebar_tab_rows.rs
+@@ -56,16 +56,21 @@ impl ChildRow {
+ }
+ 
+ /// The name of an agent row. Sub-rows only appear for tabs with two or more
+-/// agents, which are often the same app, so the pane's own name and the
+-/// agent's title come before the app name.
+-fn agent_label(agent: &ClientShellAgent) -> String {
++/// agents, which are often the same app, so the label given to the pane by
++/// hand, the terminal's name and the agent's title come before the app name.
++fn agent_label(snapshot: &ClientShellSnapshot, agent: &ClientShellAgent) -> String {
+     let non_empty = |value: &Option<String>| {
+         value
+             .as_deref()
+             .filter(|value| !value.trim().is_empty())
+             .map(str::to_owned)
+     };
+-    non_empty(&agent.name)
++    snapshot
++        .panes
++        .iter()
++        .find(|pane| pane.pane_id == agent.pane_id)
++        .and_then(|pane| non_empty(&pane.label))
++        .or_else(|| non_empty(&agent.name))
+         .or_else(|| non_empty(&agent.title))
+         .or_else(|| non_empty(&agent.display_agent))
+         .or_else(|| non_empty(&agent.agent))
+@@ -121,7 +126,7 @@ pub(crate) fn child_rows(
+                 target: WorkspaceChild::Agent {
+                     pane_id: agent.pane_id.clone(),
+                 },
+-                label: agent_label(agent),
++                label: agent_label(snapshot, agent),
+                 status: agent.agent_status,
+                 active: false,
+                 last: false,
+diff --git a/crates/hc-tui/src/chrome/sidebar_tab_rows_tests.rs b/crates/hc-tui/src/chrome/sidebar_tab_rows_tests.rs
+index 80abcbe..7e9f52b 100644
+--- a/crates/hc-tui/src/chrome/sidebar_tab_rows_tests.rs
++++ b/crates/hc-tui/src/chrome/sidebar_tab_rows_tests.rs
+@@ -207,6 +207,32 @@ fn agent_rows_are_named_by_pane_name_then_title_then_app_then_pane_id() {
+     );
+ }
+ 
++#[test]
++fn an_agent_row_reads_the_label_given_by_hand_before_the_terminal_name() {
++    let web = tab("w", "web", AgentStatus::Working);
++    let mut snap = snapshot(
++        vec![workspace("w", "web")],
++        vec![web.clone()],
++        vec![
++            agent(&web, "p1", AgentStatus::Working),
++            agent(&web, "p2", AgentStatus::Working),
++        ],
++    );
++    snap.panes.push(ClientShellPane {
++        pane_id: "p1".into(),
++        workspace_id: "w".into(),
++        tab_id: "web".into(),
++        label: Some("by-hand".into()),
++        cwd: None,
++        foreground_cwd: None,
++        focused: false,
++        right_click_passthrough: false,
++    });
++    let rows = child_rows(&snap, &snap.workspaces[0]);
++    assert_eq!(rows[1].label, "by-hand");
++    assert_eq!(rows[2].label, "n-p2");
++}
++
+ #[test]
+ fn a_collapsed_worktree_group_shows_only_the_parents_own_tabs() {
+     let tree = |linked: bool| {
+diff --git a/docs/parity.md b/docs/parity.md
+index 6cac13a..305cf3d 100644
+--- a/docs/parity.md
++++ b/docs/parity.md
+@@ -619,6 +619,13 @@ Everything else on the compared surfaces still diffs normally.
+   deliberate, user-requested addition beyond the pinned source; a parity
+   checkpoint whose only difference is the list's position after a focus
+   change is documented here rather than treated as a bug.
++- **A pane's manual label comes first.** herdr shows the agent's reported
++  title before the label given by hand, both in the sidebar's `pane` token
++  (`src/client/shell/agent_sidebar.rs`) and on the pane border
++  (`src/terminal/state.rs::border_label`), so a renamed pane keeps showing the
++  program's title. Its navigator puts the label first. hc-tui puts the label
++  first everywhere; a pane without one shows the reported title as before. The
++  order is decided in one place, `chrome/pane_name.rs`.
+ - **Chronology after a server restart.** hc keeps its activity domain across
+   an owned restart (the epoch changes, existing markers baseline into the new
+   epoch). Herdr's `server live-handoff` replaces the server but resets
+diff --git a/docs/sidebar.md b/docs/sidebar.md
+index a6ffbe5..97546bf 100644
+--- a/docs/sidebar.md
++++ b/docs/sidebar.md
+@@ -231,6 +231,14 @@ These feed separate reference fields. The ported renderer decides title
+ precedence; available titles must not be replaced by invented terminal-id
+ labels.
+ 
++Where one of them has to name a pane, the manual label wins, then the reported
++title. That holds for the sidebar's `pane` token, the pane border, the agent
++rows of `workspace_tab_rows` and the navigator. herdr puts the reported title
++first in the `pane` token and on the border
++([parity](parity.md#known-differences)). The `{pane}` token of `window_title`
++is the manual label alone, as in herdr. A hidden worker's row keeps the
++worker's own name.
++
+ ## Workspace branch without repository facts
+ 
+ A core that advertises `repository_facts` (the fork) supplies each workspace's
+@@ -476,7 +484,7 @@ Sidebar organization controls under `[ui]` can be overridden in `config.toml`; h
+ - **`fold_worker_helpers`** (default `true`; requires `nest_worker_terminals = true`, `agent_panel_sort = "spaces"`, and no active view filter): parents with nested descendants start folded. Non-`Blocked` descendants collapse into a clickable `▸ +N helper` / `▸ +N helpers` summary row, while `Blocked` descendants peek through with coherent tree connectors. When all helpers are `Blocked`, the summary row is omitted and a right-aligned `▸` chevron appears on the parent's first row; expanded parents keep a `▾` chevron. Clicking the summary row or chevron toggles expansion without activating the parent row, clicking elsewhere on the parent row activates it normally, and per-endpoint overrides persist in chrome preferences (`expanded_agent_helpers` and `remote_expanded_agent_helpers`). Newly spawned non-`Blocked` helpers stay folded under an already folded parent.
+ - **`fold_idle_agents`** (default `false`; active when no view filter is set, in both `spaces` and `priority` modes): partitions `Idle` agents into a trailing `▸ idle N` / `▾ idle N` group, omitted when `N == 0`. When `nest_worker_terminals` is enabled, partitioning happens at the depth-0 subtree boundary so an idle parent with a non-`Idle` descendant stays in the active list; space headers with no remaining active entries are suppressed. Manual toggles persist in `agent_idle_group_expanded`.
+ - **`pinned_agents`** (default `true`, active when no view filter is set in single- and multi-endpoint expanded panels): moves pinned agents to a collapsible `▾ pinned N` / `▸ pinned N` group at the top of the agents panel (omitted when `N == 0` or only stale IDs exist, defaulting expanded unless manually toggled in `agent_pinned_group_expanded`). Pinning takes precedence over `fold_idle_agents` so pinned all-`Idle` subtrees stay in `pinned`. When `nest_worker_terminals = true`, pinning or unpinning a nested child resolves to its enclosing depth-0 subtree root and moves the full subtree together while preserving `fold_worker_helpers` peek-through and coherent connectors; when flat (`nest_worker_terminals = false` or `priority`), rows pin individually. Per-endpoint pins persist in `pinned_agents` and `remote_pinned_agents`. Toggle via header click, agent right-click (**Pin agent** / **Unpin agent**), footer `menu` (`pin agent` / `unpin agent` and `toggle pinned agents`), or `[keys]` actions `toggle_pin_agent` / `toggle_pinned_agents`.
+-- **`workspace_tab_rows`** (hc-tui only, default `false`): adds child rows under each workspace in the `spaces` and `machines` trees, after the workspace's own rows (and its branch line). A workspace with two or more tabs, or a tab holding two or more visible agents lists every tab on its own row with the tab's status icon, and under a tab with two or more visible agents one row per agent with that agent's status, named by its pane name, else its title, else its app name, else its pane id, so agents of one app are told apart by their titles. Hidden worker popups get no row but still count in their tab's status; a tab with no agent shows `·`. The workspace's active tab is bold. In the workspace you are in, the focus background moves from the workspace row to the child row of the focused place: the focused pane's agent row when its tab lists agents, else the active tab's row, as wide as the workspace highlight; the workspace row keeps its bold name. A workspace without child rows, or whose focused row was cut off, keeps the background on its own row, and other workspaces' active tabs stay bold without one. Rows use `├` / `└` connectors and nest one level deeper under worktree children. A workspace with linked worktrees listed below it draws a `│` rail beside its own rows, so the worktrees read as its siblings, not as tabs. Rows dim with their workspace on a machine that is not online. A collapsed worktree group lists the parent's own tabs, plus those of its focused child, and a collapsed machine shows none. The rows add to their workspace's height, so the list scrolls when they do not all fit; when one workspace's rows would not fit the sidebar on their own (in the `machines` tree, with their machine's heading above them), they end with a `+N more` row. Clicking a tab row focuses that tab, an agent row its pane, and `+N more` the workspace, on local and remote machines. It applies only to the expanded sidebar, not to `compact_sidebar`, the collapsed strip or `"rail"`, or the mobile layout.
++- **`workspace_tab_rows`** (hc-tui only, default `false`): adds child rows under each workspace in the `spaces` and `machines` trees, after the workspace's own rows (and its branch line). A workspace with two or more tabs, or a tab holding two or more visible agents lists every tab on its own row with the tab's status icon, and under a tab with two or more visible agents one row per agent with that agent's status, named by its manual label, else its pane name, else its title, else its app name, else its pane id, so agents of one app are told apart by their titles. Hidden worker popups get no row but still count in their tab's status; a tab with no agent shows `·`. The workspace's active tab is bold. In the workspace you are in, the focus background moves from the workspace row to the child row of the focused place: the focused pane's agent row when its tab lists agents, else the active tab's row, as wide as the workspace highlight; the workspace row keeps its bold name. A workspace without child rows, or whose focused row was cut off, keeps the background on its own row, and other workspaces' active tabs stay bold without one. Rows use `├` / `└` connectors and nest one level deeper under worktree children. A workspace with linked worktrees listed below it draws a `│` rail beside its own rows, so the worktrees read as its siblings, not as tabs. Rows dim with their workspace on a machine that is not online. A collapsed worktree group lists the parent's own tabs, plus those of its focused child, and a collapsed machine shows none. The rows add to their workspace's height, so the list scrolls when they do not all fit; when one workspace's rows would not fit the sidebar on their own (in the `machines` tree, with their machine's heading above them), they end with a `+N more` row. Clicking a tab row focuses that tab, an agent row its pane, and `+N more` the workspace, on local and remote machines. It applies only to the expanded sidebar, not to `compact_sidebar`, the collapsed strip or `"rail"`, or the mobile layout.
+ - **Reveal without render-time mutation:** rendering indicates focus inside a folded subtree, collapsed `pinned` header, or collapsed `idle` group without modifying saved preferences. Explicit keyboard navigation (`NextAgent`, `PreviousAgent`, `FocusAgent`) unfolds the `pinned` group, `idle` group, and non-`Blocked` helper ancestors as needed without spuriously expanding `idle` or a collapsed source space for pinned targets, while navigating to a peeking `Blocked` helper leaves non-`Blocked` siblings folded.
+ 
+ ## Compact sidebar

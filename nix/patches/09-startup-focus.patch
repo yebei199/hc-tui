@@ -1,0 +1,442 @@
+fix(focus): restore the shared focus when a client starts
+
+The terminals arrive before the layout document that names the focus, so a
+new client opened on the first workspace and stayed there. The first frame
+now waits up to 50 ms for the document. When it comes later, the shared
+focus still replaces the first pane, unless the user has acted by then.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f99fb02..6fb93dc 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ - Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
+ - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
++- A client that starts opens on the shared focus again, also when the terminal list arrives before the layout document. It used to open on the first workspace.
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
+ - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
+ 
+diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
+index 9df6b3c..0d9d3b5 100644
+--- a/crates/hc-tui/src/app/init.rs
++++ b/crates/hc-tui/src/app/init.rs
+@@ -162,6 +162,7 @@ impl App {
+             observer_mru: Default::default(),
+             hidden_image_limit: image_budget::HIDDEN_IMAGE_BYTES,
+             layout_seen: None,
++            startup_focus: Default::default(),
+             sizing: sizing::SizingState::new(),
+             focus_request_core_id: None,
+             focus_request_doc: None,
+diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
+index f1003f4..42c6a61 100644
+--- a/crates/hc-tui/src/app/input_dispatch.rs
++++ b/crates/hc-tui/src/app/input_dispatch.rs
+@@ -6,6 +6,7 @@ impl App {
+     /// have changed (pass-through mouse moves/wheels that only forward bytes
+     /// to a tracking pane return `false`).
+     pub(super) fn on_input(&mut self, ev: UiEvent, width: u16) -> bool {
++        self.settle_startup_focus(&ev);
+         // While an image read is in flight, terminal-directed input —
+         // keys, pastes, IME text — queues behind it in order; mouse,
+         // resize and focus keep running. Replayed events from the
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index f5f0528..1df9d40 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -91,6 +91,7 @@ mod shared;
+ mod shared_focus;
+ mod shell_state;
+ mod sizing;
++mod startup_focus;
+ mod synthesize;
+ mod tab_status;
+ mod tiled_geometry;
+@@ -241,6 +242,7 @@ pub struct App {
+     /// Image bytes all hidden panes may hold together.
+     hidden_image_limit: u64,
+     layout_seen: Option<(String, u64)>,
++    startup_focus: startup_focus::StartupFocus,
+     sizing: sizing::SizingState,
+     focus_request_core_id: Option<String>,
+     focus_request_doc: Option<Arc<hc_proto::watch::Document>>,
+diff --git a/crates/hc-tui/src/app/routing.rs b/crates/hc-tui/src/app/routing.rs
+index 90c31b6..5da74bb 100644
+--- a/crates/hc-tui/src/app/routing.rs
++++ b/crates/hc-tui/src/app/routing.rs
+@@ -20,7 +20,7 @@ impl App {
+     pub(super) fn sync_target(&mut self) {
+         // Normal mode: the pane follows `focused`; if it vanished,
+         // fall back to the projection's first pane (navigation order).
+-        if self.mode == Mode::Normal && self.focused.is_none() {
++        if self.mode == Mode::Normal && self.focused.is_none() && !self.awaits_shared_focus() {
+             let fallback = self
+                 .projection
+                 .snapshot
+diff --git a/crates/hc-tui/src/app/shared_focus.rs b/crates/hc-tui/src/app/shared_focus.rs
+index 47a2549..84e6b58 100644
+--- a/crates/hc-tui/src/app/shared_focus.rs
++++ b/crates/hc-tui/src/app/shared_focus.rs
+@@ -65,13 +65,18 @@ impl App {
+     }
+ 
+     /// Restores the last shared `document.focus` once during initial startup
+-    /// when this client has no focused pane yet. Once focused, each client
+-    /// keeps its own independent focus while still synchronizing shared
+-    /// workspace, tab, split, order, and zoom structure.
++    /// when this client has no focused pane yet, or only the provisional one
++    /// of a slow start. Once focused, each client keeps its own independent
++    /// focus while still synchronizing shared workspace, tab, split, order,
++    /// and zoom structure.
+     pub(super) fn follow_shared_focus(&mut self) {
+         if self.pending_actions > 0 {
+             return;
+         }
++        let takes_over = self.takes_shared_focus();
++        if self.layout_unread() {
++            return;
++        }
+         let key = hc_proto::watch::DocKey {
+             machine: None,
+             name: "hc-tui".into(),
+@@ -91,7 +96,7 @@ impl App {
+             return;
+         }
+         if let Ok(document) = crate::structure::Document::decode_ref(&stored.value) {
+-            if self.focused.is_some() {
++            if self.focused.is_some() && !takes_over {
+                 self.layout_seen = Some(stamp);
+                 return;
+             }
+diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
+index 0f5a4cd..b39bef2 100644
+--- a/crates/hc-tui/src/app/shared_focus_tests.rs
++++ b/crates/hc-tui/src/app/shared_focus_tests.rs
+@@ -689,3 +689,6 @@ async fn pending_local_creation_claims_when_inventory_arrives_unless_superseded(
+     app.reconcile_published_view();
+     assert_eq!(app.focused.as_deref(), Some("t2"));
+ }
++
++#[path = "startup_and_size_tests.rs"]
++mod startup_and_size;
+diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
+index 4bbc351..c36aead 100644
+--- a/crates/hc-tui/src/app/sizing.rs
++++ b/crates/hc-tui/src/app/sizing.rs
+@@ -89,6 +89,11 @@ impl SizingState {
+         }
+     }
+ 
++    /// Whether the user, or a program on their behalf, ever chose a focus.
++    pub(super) fn chose_focus(&self) -> bool {
++        self.local_focus_epoch > 0
++    }
++
+     /// Authorizes a specific terminal (new tab/workspace/split, kept worker,
+     /// or local zoom target) to claim PTY size immediately on its next open.
+     pub(super) fn authorize_claim_terminal(&mut self, terminal: &str) {
+diff --git a/crates/hc-tui/src/app/startup_and_size_tests.rs b/crates/hc-tui/src/app/startup_and_size_tests.rs
+new file mode 100644
+index 0000000..5d613e1
+--- /dev/null
++++ b/crates/hc-tui/src/app/startup_and_size_tests.rs
+@@ -0,0 +1,118 @@
++//! What a starting client focuses.
++use super::*;
++
++/// What the watcher publishes with the first terminal list: the document is
++/// known to exist and its first read still runs.
++fn await_layout_doc(app: &mut App) {
++    app.view.documents_mut().insert(
++        DocKey {
++            machine: None,
++            name: "hc-tui".into(),
++        },
++        Arc::new(Document {
++            fetching: true,
++            ..Default::default()
++        }),
++    );
++}
++
++fn two_tabs() -> Vec<hc_proto::terminal::Terminal> {
++    vec![
++        make_term("t1", "tab1", 1, 150, 45),
++        make_term("t2", "tab2", 2, 150, 45),
++    ]
++}
++
++#[tokio::test]
++async fn a_client_whose_terminals_arrive_first_still_opens_on_the_shared_focus() {
++    let (mut app, mut requests) = test_app(two_tabs());
++    let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
++    await_layout_doc(&mut app);
++    app.reconcile_published_view();
++    draw_now(&mut app, &mut term);
++    assert_eq!(app.focused, None, "the shared focus is not known yet");
++    set_layout_doc(&mut app, 3, json!({"schema": 1, "focus": "t2"}));
++    app.reconcile_published_view();
++    assert_eq!(app.focused.as_deref(), Some("t2"));
++    let (_core, params) = serve_next(&mut requests, &app).await;
++    assert_eq!(params.terminal, "t2", "t1 is never opened on the way");
++    assert!(params.resumed, "restoring a focus claims no size");
++    // Once: a later change of the shared focus moves nobody.
++    set_layout_doc(&mut app, 4, json!({"schema": 1, "focus": "t1"}));
++    app.reconcile_published_view();
++    assert_eq!(app.focused.as_deref(), Some("t2"));
++}
++
++#[tokio::test]
++async fn a_user_who_moved_first_keeps_their_own_focus() {
++    let (mut app, _requests) = test_app(two_tabs());
++    await_layout_doc(&mut app);
++    app.reconcile_published_view();
++    app.focus_pane("t1".into());
++    set_layout_doc(&mut app, 3, json!({"schema": 1, "focus": "t2"}));
++    app.reconcile_published_view();
++    assert_eq!(app.focused.as_deref(), Some("t1"));
++}
++
++/// The document takes longer than the first frame can wait for it.
++#[tokio::test]
++async fn a_late_shared_focus_replaces_the_first_pane_unless_the_user_acted() {
++    for acted in [false, true] {
++        let (mut app, _requests) = test_app(two_tabs());
++        await_layout_doc(&mut app);
++        app.reconcile_published_view();
++        let due = app.shared_focus_deadline().expect("the wait has an end");
++        assert!(app.wake_deadline().is_some_and(|wake| wake <= due));
++        app.expire_shared_focus(due);
++        assert_eq!(app.focused.as_deref(), Some("t1"));
++        assert_eq!(app.shared_focus_deadline(), None);
++        // A window the pointer only crosses is not a decision.
++        app.on_input(UiEvent::Focus(true), 120);
++        if acted {
++            app.on_input(UiEvent::Key(char_key('x')), 120);
++        }
++        set_layout_doc(&mut app, 3, json!({"schema": 1, "focus": "t2"}));
++        app.reconcile_published_view();
++        let expected = if acted { "t1" } else { "t2" };
++        assert_eq!(app.focused.as_deref(), Some(expected));
++    }
++}
++
++#[tokio::test]
++async fn without_a_usable_layout_document_the_first_pane_opens() {
++    for lost in [true, false] {
++        let (mut app, _requests) = test_app(two_tabs());
++        await_layout_doc(&mut app);
++        if lost {
++            app.view.rpc = hc_proto::watch::Link::Offline {
++                attempt: 1,
++                error: "connection lost".into(),
++            };
++        } else {
++            let document = Document {
++                error: Some("timed out".into()),
++                ..Default::default()
++            };
++            app.view
++                .documents_mut()
++                .insert(shared::key(), Arc::new(document));
++        }
++        app.reconcile_published_view();
++        assert_eq!(app.focused.as_deref(), Some("t1"), "rpc lost: {lost}");
++        // Reading it works later on: the user has not acted yet.
++        app.view.rpc = hc_proto::watch::Link::Online;
++        set_layout_doc(&mut app, 3, json!({"schema": 1, "focus": "t2"}));
++        app.reconcile_published_view();
++        assert_eq!(app.focused.as_deref(), Some("t2"));
++        // From then on a failed read changes nothing.
++        let mut failed = (*app.view.documents[&shared::key()]).clone();
++        failed.error = Some("timed out".into());
++        app.view
++            .documents_mut()
++            .insert(shared::key(), Arc::new(failed));
++        app.reconcile_published_view();
++        set_layout_doc(&mut app, 4, json!({"schema": 1, "focus": "t1"}));
++        app.reconcile_published_view();
++        assert_eq!(app.focused.as_deref(), Some("t2"));
++    }
++}
+diff --git a/crates/hc-tui/src/app/startup_focus.rs b/crates/hc-tui/src/app/startup_focus.rs
+new file mode 100644
+index 0000000..ea3f8f1
+--- /dev/null
++++ b/crates/hc-tui/src/app/startup_focus.rs
+@@ -0,0 +1,99 @@
++//! Taking over the shared focus, which a client does once: when it starts.
++//!
++//! The terminals are published before the layout document that names the
++//! focus. A local core sends both within a few milliseconds, so the first
++//! frame waits for the document instead of opening the first pane in between.
++//! A slow core shows the first pane after all, and the focus moves when the
++//! document arrives, unless the user did something by then.
++use super::input::{MouseEventKind, UiEvent};
++use super::*;
++use hc_proto::watch::Link;
++use std::time::Duration;
++
++/// How long the first frame may wait for the layout document.
++const WAIT: Duration = Duration::from_millis(50);
++
++#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
++pub(super) enum StartupFocus {
++    /// Nothing is known yet.
++    #[default]
++    Open,
++    /// Terminals are there and no pane is shown before this instant.
++    Waiting(Instant),
++    /// The first pane is shown for lack of better; the shared focus may still
++    /// replace it.
++    Provisional,
++    /// The shared focus was taken over, or the user was faster.
++    Settled,
++}
++
++impl App {
++    /// Whether the layout document is still on its way for the first time.
++    /// Until it was read, the view says nothing about names or adoptions.
++    pub(super) fn layout_unread(&self) -> bool {
++        let document = self.view.documents.get(&shared::key());
++        document.is_some_and(|doc| !doc.read && doc.error.is_none() && doc.value.is_null())
++    }
++
++    /// Whether to show no pane for now.
++    pub(super) fn awaits_shared_focus(&self) -> bool {
++        self.shared_focus_deadline().is_some()
++    }
++
++    pub(super) fn shared_focus_deadline(&self) -> Option<Instant> {
++        match self.startup_focus {
++            StartupFocus::Waiting(until) if self.focused.is_none() => Some(until),
++            _ => None,
++        }
++    }
++
++    /// The wait is over: show the first pane.
++    pub(super) fn expire_shared_focus(&mut self, now: Instant) {
++        if self.shared_focus_deadline().is_some_and(|due| now >= due) {
++            self.startup_focus = StartupFocus::Provisional;
++            self.reconcile_published_view();
++        }
++    }
++
++    /// The user types, pastes or clicks: whatever is shown is theirs now.
++    pub(super) fn settle_startup_focus(&mut self, event: &UiEvent) {
++        let acts = match event {
++            UiEvent::Key(_) | UiEvent::Text(_) | UiEvent::Paste(_) => true,
++            UiEvent::Mouse(mouse) => matches!(mouse.kind, MouseEventKind::Down(_)),
++            _ => false,
++        };
++        if acts {
++            let waited = self.awaits_shared_focus();
++            self.startup_focus = StartupFocus::Settled;
++            if waited {
++                self.reconcile_published_view();
++            }
++        }
++    }
++
++    /// Whether the shared focus replaces a pane that is shown already. Asked
++    /// before every use of the layout document, true at most once.
++    pub(super) fn takes_shared_focus(&mut self) -> bool {
++        use StartupFocus::{Open, Provisional, Settled, Waiting};
++        if self.startup_focus == Settled || self.sizing.chose_focus() {
++            self.startup_focus = Settled;
++            return false;
++        }
++        let provisional = self.startup_focus == Provisional;
++        if self.layout_unread() {
++            let coming = matches!(self.view.rpc, Link::Online | Link::Connecting { .. });
++            self.startup_focus = match self.startup_focus {
++                Open if coming => Waiting(Instant::now() + WAIT),
++                Waiting(until) if coming => Waiting(until),
++                _ => Provisional,
++            };
++            return false;
++        }
++        match self.view.documents.get(&shared::key()) {
++            Some(doc) if doc.error.is_some() => self.startup_focus = Provisional,
++            None if self.focused.is_none() => {}
++            _ => self.startup_focus = Settled,
++        }
++        provisional && self.startup_focus == Settled
++    }
++}
+diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
+index 817995d..d848d59 100644
+--- a/crates/hc-tui/src/app/view_sync.rs
++++ b/crates/hc-tui/src/app/view_sync.rs
+@@ -96,7 +96,7 @@ impl App {
+         // Resolve it before the single finalizing refresh below; the
+         // provisional `project` runs through the incremental cache so an
+         // unchanged endpoint never re-reads its structure.
+-        if self.mode == Mode::Normal && self.focus_missing() {
++        if self.mode == Mode::Normal && !self.awaits_shared_focus() && self.focus_missing() {
+             let opts = self.read_options();
+             let provisional =
+                 (!self
+diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
+index e926a12..16f66b7 100644
+--- a/crates/hc-tui/src/app/wake.rs
++++ b/crates/hc-tui/src/app/wake.rs
+@@ -158,6 +158,7 @@ impl App {
+             .chain(self.selection_highlight_clear_deadline)
+             .chain(self.copy_feedback_deadline)
+             .chain(self.waiting_due)
++            .chain(self.shared_focus_deadline())
+             .chain(self.branch.due)
+             .chain(
+                 self.worktree_remove_wait
+@@ -368,6 +369,7 @@ impl App {
+         // The armed re-probe cadence fires through the same deadline;
+         // publish-driven ticks already ran inside `on_view`.
+         if deadline_due {
++            self.expire_shared_focus(now);
+             self.tick_waiting(now);
+             self.tick_branch(now);
+             self.tick_worktree_remove(now);
+diff --git a/crates/hc-tui/tests/app_loop_priority.rs b/crates/hc-tui/tests/app_loop_priority.rs
+index 91e1ef2..6d5a778 100644
+--- a/crates/hc-tui/tests/app_loop_priority.rs
++++ b/crates/hc-tui/tests/app_loop_priority.rs
+@@ -183,6 +183,9 @@ async fn key_and_ui_events_precede_queued_host_replies_and_data_bursts() {
+                 break;
+             }
+             settle(&mut run_fut, 1).await;
++            // This core never sends its layout document, which the first
++            // attach waits a moment for.
++            tokio::time::sleep(Duration::from_millis(1)).await;
+         }
+         connected.expect("the session never connected")
+     };
+@@ -293,6 +296,9 @@ async fn tracked_mouse_burst_skips_redraws_preserves_every_report_and_keeps_pane
+                 break;
+             }
+             settle(&mut run_fut, 1).await;
++            // This core never sends its layout document, which the first
++            // attach waits a moment for.
++            tokio::time::sleep(Duration::from_millis(1)).await;
+         }
+         connected.expect("the session never connected")
+     };
+diff --git a/docs/layout.md b/docs/layout.md
+index 8ff34f6..024b2f7 100644
+--- a/docs/layout.md
++++ b/docs/layout.md
+@@ -107,8 +107,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus
+ cached off-tab LRU panes retain their existing size lease so returning does
+ not resize the program. Observers and silent size holders never send human
+ input or focus. Each client restores the last shared `document.focus` once at
+-startup when unfocused, then keeps its own independent focus while sharing
+-workspace, tab, split, order, and zoom structure. Size ownership is tracked
++startup, then keeps its own independent focus while sharing workspace, tab,
++split, order, and zoom structure. The terminals arrive before the document, so
++the first frame waits up to 50 ms for it. After that the first pane shows, and the
++shared focus replaces it when the document comes, unless the user typed, clicked or
++moved by then. Size ownership is tracked
+ per terminal automatically: locally created or claimed terminals resize
+ seamlessly, while unowned terminals, transport recoveries, and remote layout
+ updates stay passive (`resumed: true`, suppressing standalone `FOCUS(true)`)

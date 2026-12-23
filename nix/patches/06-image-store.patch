@@ -1,0 +1,825 @@
+feat(graphics): keep more images per pane, bounded over hidden panes
+
+A pane's 64 MiB store held two large screenshots, and programs send a
+picture only once, so older ones were lost for good. Each screen of a pane
+now keeps 320 MB of decoded images, Ghostty's default.
+
+Many panes stay cached, so all hidden panes together keep at most 1 GiB.
+Past it, the pane hidden longest loses its images and keeps its text.
+Panes on screen are never touched by that limit.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 84485e9..c295ba8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -20,6 +20,7 @@ All notable changes to hc-tui are documented here. The format follows
+ ### Fixed
+ 
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
++- Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
+ 
+ ## 0.1.53 — 2026-12-23
+ 
+diff --git a/crates/hc-tui/src/app/image_budget.rs b/crates/hc-tui/src/app/image_budget.rs
+new file mode 100644
+index 0000000..b9d9485
+--- /dev/null
++++ b/crates/hc-tui/src/app/image_budget.rs
+@@ -0,0 +1,40 @@
++//! One limit over the images of all hidden panes. Each pane's VT bounds its
++//! own images, but the client caches many panes, and together they could hold
++//! far more than the desktop has to spare.
++
++use super::App;
++
++/// Decoded image bytes all hidden panes may hold together: 1 GiB, about forty
++/// 3200x2000 screenshots. Panes on screen have only their own limit.
++pub(super) const HIDDEN_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
++
++impl App {
++    /// Drops the images of the panes hidden longest until the hidden panes
++    /// fit `hidden_image_limit`. Reading the sizes walks every hidden pane's
++    /// scrollback pages, so this runs when a pane is hidden or a hidden pane's
++    /// images changed, never per frame or per output byte.
++    ///
++    /// Only cached observers count: floats and size leases never store any.
++    pub(super) fn trim_hidden_images(&mut self) {
++        let mut hidden: Vec<_> = self
++            .observers
++            .iter()
++            .filter_map(|(id, pane)| Some((pane.hidden_since()?, pane.image_bytes(), id.clone())))
++            .filter(|(_, bytes, _)| *bytes > 0)
++            .collect();
++        let mut total: u64 = hidden.iter().map(|(_, bytes, _)| bytes).sum();
++        if total <= self.hidden_image_limit {
++            return;
++        }
++        hidden.sort();
++        for (_, bytes, id) in hidden {
++            if total <= self.hidden_image_limit {
++                break;
++            }
++            if let Some(pane) = self.observers.get_mut(&id) {
++                pane.drop_images();
++                total -= bytes;
++            }
++        }
++    }
++}
+diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
+index fb4d58d..72880d4 100644
+--- a/crates/hc-tui/src/app/init.rs
++++ b/crates/hc-tui/src/app/init.rs
+@@ -160,6 +160,7 @@ impl App {
+             observers: Default::default(),
+             size_leases: Default::default(),
+             observer_mru: Default::default(),
++            hidden_image_limit: image_budget::HIDDEN_IMAGE_BYTES,
+             layout_seen: None,
+             sizing: sizing::SizingState::new(),
+             focus_request_core_id: None,
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index 4837445..f5f0528 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -50,6 +50,7 @@ mod global_menu;
+ mod help;
+ mod host;
+ mod host_alerts;
++mod image_budget;
+ mod image_paste;
+ mod init;
+ pub(crate) mod input;
+@@ -237,6 +238,8 @@ pub struct App {
+     observers: std::collections::BTreeMap<String, pane::Pane>,
+     size_leases: std::collections::BTreeMap<String, pane::Pane>,
+     observer_mru: std::collections::VecDeque<String>,
++    /// Image bytes all hidden panes may hold together.
++    hidden_image_limit: u64,
+     layout_seen: Option<(String, u64)>,
+     sizing: sizing::SizingState,
+     focus_request_core_id: Option<String>,
+diff --git a/crates/hc-tui/src/app/mod_tests/hidden_images.rs b/crates/hc-tui/src/app/mod_tests/hidden_images.rs
+new file mode 100644
+index 0000000..dfd6636
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/hidden_images.rs
+@@ -0,0 +1,156 @@
++//! The client-wide limit over the images of hidden panes: the pane hidden
++//! longest gives up its images first, a pane on screen never does.
++
++use super::observer_policy_tests::{drive_until_fresh_paint, serve_observer};
++use super::*;
++use crate::testcore;
++use hc_proto::client::Attach;
++use hc_proto::frame::Kind;
++
++/// Decoded size of the image every pane here stores.
++const IMAGE_BYTES: u64 = 16;
++/// A 2x2 RGBA image shown over 4x2 cells, then a line of text.
++const IMAGE_AND_TEXT: &[u8] =
++    b"\x1b_Ga=T,f=32,s=2,v=2,i=7,c=4,r=2,q=2;/wAA/wD/AP8AAP///////w==\x1b\\\r\nkept text";
++
++fn image_vt() -> hc_vt::Vt {
++    let mut vt = hc_vt::Vt::new(60, 10, 1 << 16);
++    vt.enable_kitty_graphics().unwrap();
++    vt.feed(IMAGE_AND_TEXT);
++    vt
++}
++
++/// Focuses `id` the way the loop does after an input turn.
++fn visit(app: &mut App, id: &str) {
++    app.focused = Some(id.into());
++    app.refresh_projection();
++    app.sync_target();
++    app.sync_observers();
++}
++
++/// One tab per pane, hidden panes limited to `images` images together.
++fn app_limited_to(ids: &[&str], images: u64) -> App {
++    let mut app = app_with(ids);
++    app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
++    app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
++    app.host_kitty_graphics = Some(true);
++    app.shell.kitty_graphics = true;
++    app.hidden_image_limit = images * IMAGE_BYTES;
++    app
++}
++
++/// Visits every pane once, in order; each draws its image while on screen.
++fn walk(app: &mut App, ids: &[&str]) {
++    for id in ids {
++        visit(app, id);
++        app.pane.install_vt(image_vt());
++    }
++}
++
++fn holds_image(app: &App, id: &str) -> bool {
++    let vt = app.displayed_pane(id).and_then(|pane| pane.vt_ref());
++    vt.expect("the pane keeps its screen")
++        .kitty_image_info(7)
++        .is_some()
++}
++
++#[tokio::test]
++async fn the_pane_hidden_longest_loses_its_images_first() {
++    let ids = ["t1", "t2", "t3", "t4"];
++    let mut app = app_limited_to(&ids, 2);
++    walk(&mut app, &ids);
++    assert_eq!(
++        ids.map(|id| holds_image(&app, id)),
++        [false, true, true, true]
++    );
++    // Only the images went.
++    let vt = app.observers.get_mut("t1").unwrap().vt().unwrap();
++    let frame = vt.frame(0).unwrap();
++    let text: String = frame
++        .rows
++        .iter()
++        .flat_map(|row| &row.cells)
++        .map(|cell| cell.text.as_str())
++        .collect();
++    assert!(text.contains("kept"), "{text:?}");
++
++    // Looking at t2 again makes t3 the one hidden longest.
++    visit(&mut app, "t2");
++    visit(&mut app, "t1");
++    assert_eq!(
++        ids.map(|id| holds_image(&app, id)),
++        [false, true, false, true]
++    );
++}
++
++#[tokio::test]
++async fn nothing_is_dropped_while_hidden_panes_fit_the_limit() {
++    let ids = ["t1", "t2", "t3"];
++    let mut app = app_limited_to(&ids, 2);
++    walk(&mut app, &ids);
++    assert_eq!(ids.map(|id| holds_image(&app, id)), [true; 3]);
++}
++
++#[tokio::test]
++async fn a_pane_on_screen_keeps_its_images_whatever_the_limit() {
++    let ids = ["t1", "t2"];
++    let mut app = app_limited_to(&ids, 0);
++    walk(&mut app, &ids);
++    assert_eq!(ids.map(|id| holds_image(&app, id)), [false, true]);
++}
++
++#[tokio::test]
++async fn a_pane_shown_again_after_losing_its_images_takes_new_ones() {
++    let ids = ["t1", "t2"];
++    let mut app = app_limited_to(&ids, 0);
++    walk(&mut app, &ids);
++    visit(&mut app, "t1");
++    assert!(!holds_image(&app, "t1"));
++    let pane = app.displayed_pane_mut("t1").unwrap();
++    pane.vt().unwrap().feed(IMAGE_AND_TEXT);
++    app.trim_hidden_images();
++    assert!(holds_image(&app, "t1"));
++}
++
++#[tokio::test]
++async fn an_image_arriving_in_a_hidden_pane_makes_room_for_itself() {
++    // t1 and t2 are hidden, t3 is on screen; one hidden image fits.
++    let mut app = app_limited_to(&["t1", "t2", "t3"], 1);
++    let (accepted, mut requests) = mpsc::channel(8);
++    app.open_attach = Arc::new(move |params| {
++        let accepted = accepted.clone();
++        Box::pin(async move {
++            let (core, read, write) = testcore::pair(64 * 1024);
++            accepted.send((core, params.clone())).await.unwrap();
++            Attach::open(read, write, None, &params).await
++        })
++    });
++    let mut cores = Vec::new();
++    for (channel, id) in [(7, "t1"), (8, "t2")] {
++        app.focused = Some(id.into());
++        app.refresh_projection();
++        app.sync_observers();
++        let (mut core, _) = serve_observer(&mut requests, id, channel).await;
++        core.send_stream(channel, Kind::Data, b"\x1b[?9001lready")
++            .await;
++        drive_until_fresh_paint(&mut app, id).await;
++        cores.push((core, channel, id));
++    }
++    app.focused = Some("t3".into());
++    app.refresh_projection();
++    app.sync_observers();
++
++    for (core, channel, id) in &mut cores {
++        core.send_stream(*channel, Kind::Data, IMAGE_AND_TEXT).await;
++        tokio::time::timeout(testcore::DEADLINE, async {
++            while !holds_image(&app, id) {
++                let event = app.pane_rx.recv().await.expect("pane event channel");
++                app.pane_event(event, Instant::now());
++            }
++        })
++        .await
++        .expect("the hidden pane never stored its image");
++    }
++    assert!(!holds_image(&app, "t1"), "hidden before t2");
++    assert!(holds_image(&app, "t2"));
++}
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index 6056a86..70d1129 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -31,6 +31,7 @@ mod focus_request;
+ mod focus_request_gates;
+ mod focus_request_reconnect;
+ mod global_menu;
++mod hidden_images;
+ mod host_alerts;
+ mod host_images;
+ mod hyperlinks;
+diff --git a/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs b/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs
+index 22da68f..ef6ad0b 100644
+--- a/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs
++++ b/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs
+@@ -15,7 +15,7 @@ fn visit(app: &mut App, id: &str) {
+     app.sync_observers();
+ }
+ 
+-async fn serve_observer(
++pub(super) async fn serve_observer(
+     requests: &mut mpsc::Receiver<(testcore::FakeCore, hc_proto::terminal::AttachParams)>,
+     terminal: &str,
+     channel: u32,
+@@ -35,7 +35,7 @@ async fn serve_observer(
+     (core, params)
+ }
+ 
+-async fn drive_until_fresh_paint(app: &mut App, id: &str) {
++pub(super) async fn drive_until_fresh_paint(app: &mut App, id: &str) {
+     timeout(testcore::DEADLINE, async {
+         while !app.observers[id].has_fresh_paint() {
+             let event = app.pane_rx.recv().await.expect("pane event channel");
+diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
+index 4d28fd8..23f1b61 100644
+--- a/crates/hc-tui/src/app/multipane.rs
++++ b/crates/hc-tui/src/app/multipane.rs
+@@ -178,8 +178,12 @@ impl App {
+         // Off-tab observers pace their DATA onto the shared flush grid;
+         // visible ones are rendered surfaces and stay live.
+         let visible = self.visible_panes();
++        let mut hid_a_pane = false;
+         for (id, pane) in &mut self.observers {
+-            pane.set_off_tab(!visible.iter().any(|v| v == id));
++            hid_a_pane |= pane.set_off_tab(!visible.iter().any(|v| v == id));
++        }
++        if hid_a_pane {
++            self.trim_hidden_images();
+         }
+     }
+ 
+@@ -274,6 +278,9 @@ impl App {
+                 return visible_pane_event(pane, event, now);
+             }
+             pane.on_event(event, now);
++            if pane.take_images_changed() {
++                self.trim_hidden_images();
++            }
+         }
+         false
+     }
+@@ -304,13 +311,18 @@ impl App {
+             dirty |= peek.pane.fire_retry(now);
+         }
+         let visible = self.visible_panes();
++        let mut hidden_images_changed = false;
+         for (id, pane) in self.observers.iter_mut() {
+             if visible.iter().any(|pane_id| pane_id == id) {
+                 dirty |= pane.fire_retry(now);
+-            } else {
+-                pane.fire_retry(now);
++            } else if pane.fire_retry(now) {
++                // A timed-out synchronized frame may have carried an image.
++                hidden_images_changed |= pane.take_images_changed();
+             }
+         }
++        if hidden_images_changed {
++            self.trim_hidden_images();
++        }
+         for pane in self.size_leases.values_mut() {
+             pane.fire_retry(now);
+         }
+diff --git a/crates/hc-tui/src/app/pane/mod.rs b/crates/hc-tui/src/app/pane/mod.rs
+index 1faeb7a..5ece685 100644
+--- a/crates/hc-tui/src/app/pane/mod.rs
++++ b/crates/hc-tui/src/app/pane/mod.rs
+@@ -36,6 +36,7 @@ mod repaint;
+ mod resize_echo;
+ mod sizing;
+ mod staging;
++mod stored_images;
+ mod tasks;
+ mod warm_images;
+ 
+@@ -170,6 +171,8 @@ pub struct Pane {
+     /// `terminal.kitty_graphics` — whether the VT this pane builds stores
+     /// images. Off, programs see a terminal without image support.
+     kitty_graphics: bool,
++    /// The VT's image stamp when the image budget last looked.
++    image_generation: u64,
+     /// Synchronized-output frames: bytes between `2026h` and `2026l` are
+     /// held here until the frame closes, so the VT never shows half of
+     /// one.
+@@ -232,6 +235,7 @@ impl Pane {
+             scrollback_bytes: crate::config::DEFAULT_SCROLLBACK_LIMIT_BYTES,
+             attach_history: crate::config::DEFAULT_ATTACH_HISTORY_LINES,
+             kitty_graphics: false,
++            image_generation: 0,
+             sync_output: sync_output::SyncOutput::default(),
+             attaches: 0,
+         }
+diff --git a/crates/hc-tui/src/app/pane/pacing.rs b/crates/hc-tui/src/app/pane/pacing.rs
+index 43240c9..6cabf91 100644
+--- a/crates/hc-tui/src/app/pane/pacing.rs
++++ b/crates/hc-tui/src/app/pane/pacing.rs
+@@ -34,18 +34,22 @@ const MARKER_TAIL: usize = 7;
+ /// withheld share.
+ const SIZE_LEASE_CREDIT_STEP: usize = hc_proto::frame::INITIAL_CREDIT as usize / 4;
+ 
+-/// The pane's pacing state: `off_tab` arrives from `App::sync_observers`
+-/// each pass; `tx` carries the effective flag — off-tab AND painted —
++/// The pane's pacing state: `off_tab_since` follows what
++/// `App::sync_observers` reports each pass; `tx` carries the effective flag — off-tab AND painted —
+ /// to the attach actor's forward loop.
+ pub(super) struct Pacing {
+-    off_tab: bool,
++    /// When the pane left the visible set; `None` inside it.
++    off_tab_since: Option<Instant>,
+     tx: tokio::sync::watch::Sender<bool>,
+ }
+ 
+ impl Default for Pacing {
+     fn default() -> Self {
+         let (tx, _rx) = tokio::sync::watch::channel(false);
+-        Pacing { off_tab: false, tx }
++        Pacing {
++            off_tab_since: None,
++            tx,
++        }
+     }
+ }
+ 
+@@ -54,21 +58,32 @@ impl Pacing {
+     pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+         self.tx.subscribe()
+     }
++
++    pub(super) fn off_tab_since(&self) -> Option<Instant> {
++        self.off_tab_since
++    }
+ }
+ 
+ impl Pane {
+     /// `App::sync_observers` marks observers outside the visible set;
+-    /// visible observers are rendered surfaces and stay live.
+-    pub(crate) fn set_off_tab(&mut self, off_tab: bool) {
+-        self.pacing.off_tab = off_tab;
++    /// visible observers are rendered surfaces and stay live. `true` when
++    /// the pane has just been hidden.
++    pub(crate) fn set_off_tab(&mut self, off_tab: bool) -> bool {
++        let hidden_now = off_tab && self.pacing.off_tab_since.is_none();
++        if hidden_now {
++            self.pacing.off_tab_since = Some(Instant::now());
++        } else if !off_tab {
++            self.pacing.off_tab_since = None;
++        }
+         self.sync_pacing();
++        hidden_now
+     }
+ 
+     /// The effective flag: off-tab AND first paint complete. A pane
+     /// still waiting on `?9001`/repaint stays unpaced so initial paint
+     /// and resize recovery never stall on a flush window.
+     pub(super) fn sync_pacing(&self) {
+-        let want = self.pacing.off_tab && self.has_fresh_paint();
++        let want = self.pacing.off_tab_since.is_some() && self.has_fresh_paint();
+         self.pacing.tx.send_if_modified(|cur| {
+             let changed = *cur != want;
+             *cur = want;
+diff --git a/crates/hc-tui/src/app/pane/stored_images.rs b/crates/hc-tui/src/app/pane/stored_images.rs
+new file mode 100644
+index 0000000..f3e62ff
+--- /dev/null
++++ b/crates/hc-tui/src/app/pane/stored_images.rs
+@@ -0,0 +1,34 @@
++//! What one pane tells the client-wide image budget (`app/image_budget.rs`):
++//! since when it is hidden, how much its images hold, and whether they
++//! changed.
++use super::*;
++
++impl Pane {
++    /// When the pane left the screen; `None` while it is shown.
++    pub(crate) fn hidden_since(&self) -> Option<Instant> {
++        self.pacing.off_tab_since()
++    }
++
++    /// Bytes of decoded images the VT holds.
++    pub(crate) fn image_bytes(&self) -> u64 {
++        self.vt.as_ref().map_or(0, Vt::kitty_image_bytes)
++    }
++
++    /// Whether the stored images may have changed since the last call. Costs
++    /// one lookup however much output arrived.
++    pub(crate) fn take_images_changed(&mut self) -> bool {
++        let generation = self.vt.as_ref().map_or(0, Vt::kitty_generation);
++        std::mem::replace(&mut self.image_generation, generation) != generation
++    }
++
++    /// Frees every stored image. Text stays, and images the program draws
++    /// from now on are kept again.
++    pub(crate) fn drop_images(&mut self) {
++        if let Some(vt) = self.vt.as_mut()
++            && let Err(error) = vt.clear_kitty_images()
++            && let State::Live(live) = &mut self.state
++        {
++            live.vt_broken = Some(format!("kitty graphics: {error}"));
++        }
++    }
++}
+diff --git a/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs b/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs
+index 09f4634..3e18b31 100644
+--- a/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs
++++ b/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs
+@@ -155,6 +155,33 @@ async fn a_pane_image_is_uploaded_and_placed_at_the_pane_once() {
+     assert_eq!(frame(&mut app, &mut term), "");
+ }
+ 
++#[tokio::test]
++async fn a_quiet_png_upload_reaches_the_host_as_its_decoded_pixels() {
++    // The picture of `PIXELS_B64` as a PNG file, encoded outside the code
++    // under test and sent the way agents do: `q=2`, in chunks.
++    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP4z8DwHwyBNBgAAEnICff5q7YNAAAAAElFTkSuQmCC";
++    let png_vt = || {
++        let mut vt = hc_vt::Vt::new(60, 10, 1 << 16);
++        vt.enable_kitty_graphics().unwrap();
++        vt.set_cell_px(10, 20);
++        let (first, rest) = PNG_B64.split_at(64);
++        vt.feed(&apc("a=T,f=100,i=7,c=4,r=2,q=2,m=1", first));
++        vt.feed(&apc("m=0", rest));
++        vt
++    };
++    let (mut app, _) = routing_app_with(&["t1"], &png_vt, |shell| shell.kitty_graphics = true);
++    app.host_kitty_graphics = Some(true);
++    let mut term = term();
++    let out = frame(&mut app, &mut term);
++    assert!(
++        out.starts_with(&format!(
++            "\x1b_Ga=t,t=d,f=32,s=2,v=2,i=10000,q=2,m=0;{PIXELS_B64}\x1b\\"
++        )),
++        "{out:?}"
++    );
++    assert!(out.contains("a=p,i=10000,p=1,c=4,r=2,"), "{out:?}");
++}
++
+ #[tokio::test]
+ async fn a_remote_machines_pane_shows_its_image_like_a_local_one() {
+     // The picture arrives in the pane's output stream, so where the
+diff --git a/crates/hc-vt/src/ffi/kitty.rs b/crates/hc-vt/src/ffi/kitty.rs
+index bbc734a..bfdcda6 100644
+--- a/crates/hc-vt/src/ffi/kitty.rs
++++ b/crates/hc-vt/src/ffi/kitty.rs
+@@ -13,9 +13,11 @@ pub type PlacementIterator = *mut c_void;
+ pub const OPT_APC_MAX_BYTES: i32 = 19;
+ pub const OPT_APC_MAX_BYTES_KITTY: i32 = 20;
+ pub const DATA_KITTY_GRAPHICS: i32 = 30;
++pub const DATA_MEMORY_USAGE: i32 = 42;
+ 
+ // GhosttyKittyGraphicsData.
+ pub const KG_PLACEMENT_ITERATOR: i32 = 1;
++pub const KG_GENERATION: i32 = 2;
+ 
+ // GhosttyKittyGraphicsPlacementData.
+ pub const PL_IMAGE_ID: i32 = 1;
+@@ -40,6 +42,26 @@ pub const FORMAT_RGBA: i32 = 1;
+ // GhosttySysOption.
+ pub const SYS_OPT_DECODE_PNG: i32 = 1;
+ 
++/// `GhosttyTerminalMemoryUsage` (sized struct).
++#[repr(C)]
++#[derive(Default)]
++pub struct MemoryUsage {
++    pub size: usize,
++    pub compression_supported: bool,
++    pub primary_pages: u64,
++    pub primary_virtual_bytes: u64,
++    pub primary_resident_bytes: u64,
++    pub primary_compressed_pages: u64,
++    pub primary_compressed_bytes: u64,
++    pub primary_image_bytes: u64,
++    pub alternate_pages: u64,
++    pub alternate_virtual_bytes: u64,
++    pub alternate_resident_bytes: u64,
++    pub alternate_compressed_pages: u64,
++    pub alternate_compressed_bytes: u64,
++    pub alternate_image_bytes: u64,
++}
++
+ /// `GhosttyKittyGraphicsPlacementRenderInfo` (sized struct).
+ #[repr(C)]
+ #[derive(Default)]
+diff --git a/crates/hc-vt/src/graphics.rs b/crates/hc-vt/src/graphics.rs
+index 5a5cd25..7ce4a9d 100644
+--- a/crates/hc-vt/src/graphics.rs
++++ b/crates/hc-vt/src/graphics.rs
+@@ -14,8 +14,11 @@ use crate::Error;
+ use crate::ffi;
+ use crate::vt::Vt;
+ 
+-/// Bytes of image data one pane keeps (all images of one screen).
+-const STORAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
++/// Bytes of decoded image data one pane keeps (all images of one screen);
++/// past it the oldest image goes. Ghostty's own default. A 3200x2000
++/// screenshot is 25.6 MB of RGBA and Claude Code sends each picture once, so
++/// an evicted one never returns: 64 MiB held two, this holds twelve.
++const STORAGE_LIMIT_BYTES: u64 = 320 * 1000 * 1000;
+ /// Largest APC sequence the parser accepts: a direct upload of a big
+ /// image arrives as one logical command.
+ const APC_MAX_BYTES: usize = 16 * 1024 * 1024;
+@@ -84,19 +87,12 @@ impl Vt {
+     /// Accept kitty graphics commands from the program.
+     pub fn enable_kitty_graphics(&mut self) -> Result<(), Error> {
+         crate::png_decode::install_once();
+-        let limit = STORAGE_LIMIT_BYTES;
++        self.set_image_storage_limit(STORAGE_LIMIT_BYTES)?;
+         let apc = APC_MAX_BYTES;
+-        unsafe {
+-            for (opt, value) in [
+-                (
+-                    ffi::OPT_KITTY_IMAGE_STORAGE_LIMIT,
+-                    (&raw const limit).cast::<c_void>(),
+-                ),
+-                (ffi::OPT_APC_MAX_BYTES, (&raw const apc).cast()),
+-                (ffi::OPT_APC_MAX_BYTES_KITTY, (&raw const apc).cast()),
+-            ] {
+-                check(ffi::ghostty_terminal_set(self.raw, opt, value))?;
+-            }
++        for opt in [ffi::OPT_APC_MAX_BYTES, ffi::OPT_APC_MAX_BYTES_KITTY] {
++            check(unsafe {
++                ffi::ghostty_terminal_set(self.raw, opt, (&raw const apc).cast::<c_void>())
++            })?;
+         }
+         // Placement sizes need the terminal's pixel geometry, which a new
+         // terminal only learns from a resize with a cell size.
+@@ -117,16 +113,62 @@ impl Vt {
+     /// Stop accepting kitty graphics: stored images go and programs see a
+     /// terminal without image support again.
+     pub fn disable_kitty_graphics(&mut self) -> Result<(), Error> {
+-        let none: u64 = 0;
++        self.set_image_storage_limit(0)?;
++        self.kitty_graphics = false;
++        Ok(())
++    }
++
++    /// Frees the images of both screens, an unfinished upload included, and
++    /// keeps accepting new ones.
++    pub fn clear_kitty_images(&mut self) -> Result<(), Error> {
++        if !self.kitty_graphics {
++            return Ok(());
++        }
++        // The library frees everything at a limit of zero.
++        self.set_image_storage_limit(0)?;
++        self.set_image_storage_limit(STORAGE_LIMIT_BYTES)
++    }
++
++    fn set_image_storage_limit(&mut self, bytes: u64) -> Result<(), Error> {
+         check(unsafe {
+             ffi::ghostty_terminal_set(
+                 self.raw,
+                 ffi::OPT_KITTY_IMAGE_STORAGE_LIMIT,
+-                (&raw const none).cast(),
++                (&raw const bytes).cast(),
+             )
+-        })?;
+-        self.kitty_graphics = false;
+-        Ok(())
++        })
++    }
++
++    /// Bytes of decoded images both screens hold. Visits every scrollback
++    /// page, so ask only when [`Self::kitty_generation`] moved.
++    pub fn kitty_image_bytes(&self) -> u64 {
++        let mut usage = ffi::MemoryUsage {
++            size: size_of::<ffi::MemoryUsage>(),
++            ..Default::default()
++        };
++        let rc = unsafe {
++            ffi::ghostty_terminal_get(self.raw, ffi::DATA_MEMORY_USAGE, (&raw mut usage).cast())
++        };
++        if rc != ffi::SUCCESS {
++            return 0;
++        }
++        usage.primary_image_bytes + usage.alternate_image_bytes
++    }
++
++    /// A stamp of the active screen's images: it moves whenever an image or
++    /// placement is added, changed or removed, and differs between screens.
++    pub fn kitty_generation(&self) -> u64 {
++        let mut generation = 0u64;
++        let read = self.kitty_graphics_handle().and_then(|graphics| {
++            check(unsafe {
++                ffi::ghostty_kitty_graphics_get(
++                    graphics,
++                    ffi::KG_GENERATION,
++                    (&raw mut generation).cast(),
++                )
++            })
++        });
++        if read.is_ok() { generation } else { 0 }
+     }
+ 
+     /// Pushes the cell pitch into the terminal's pixel geometry. A new
+diff --git a/crates/hc-vt/tests/graphics.rs b/crates/hc-vt/tests/graphics.rs
+index 07c43ad..d6dee1b 100644
+--- a/crates/hc-vt/tests/graphics.rs
++++ b/crates/hc-vt/tests/graphics.rs
+@@ -51,6 +51,62 @@ fn png_upload_is_decoded_to_the_same_rgba_pixels() {
+     assert_eq!(image.data, RGBA_2X2);
+ }
+ 
++/// A white 3200x2000 PNG: small on the wire, 25.6 MB once decoded to RGBA.
++fn screenshot_png() -> Vec<u8> {
++    let mut bytes = Vec::new();
++    let mut encoder = png::Encoder::new(&mut bytes, 3200, 2000);
++    encoder.set_color(png::ColorType::Grayscale);
++    encoder.set_depth(png::BitDepth::One);
++    let mut writer = encoder.write_header().unwrap();
++    writer.write_image_data(&vec![0xff; 400 * 2000]).unwrap();
++    writer.finish().unwrap();
++    bytes
++}
++
++fn base64(bytes: &[u8]) -> String {
++    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++    let mut out = String::new();
++    for chunk in bytes.chunks(3) {
++        let word = chunk.iter().enumerate().fold(0u32, |word, (at, &byte)| {
++            word | (u32::from(byte) << (16 - 8 * at))
++        });
++        for digit in 0..4 {
++            if digit <= chunk.len() {
++                out.push(char::from(
++                    ALPHABET[(word >> (18 - 6 * digit)) as usize & 63],
++                ));
++            } else {
++                out.push('=');
++            }
++        }
++    }
++    out
++}
++
++#[test]
++fn several_large_screenshots_in_one_pane_all_stay() {
++    let encoded = base64(&screenshot_png());
++    let mut vt = graphics_vt();
++    for (id, row) in [(1, 1), (2, 7), (3, 13)] {
++        vt.feed(format!("\x1b[{row};1H").as_bytes());
++        // Quiet and chunked, as an agent sends a picture.
++        let mut chunks = encoded.as_bytes().chunks(512).peekable();
++        let mut control = format!("a=T,f=100,i={id},c=20,r=5,q=2,");
++        while let Some(chunk) = chunks.next() {
++            let more = u8::from(chunks.peek().is_some());
++            let payload = std::str::from_utf8(chunk).unwrap();
++            vt.feed(&apc(&format!("{control}m={more}"), payload));
++            control.clear();
++        }
++    }
++    for id in 1..=3 {
++        let info = vt.kitty_image_info(id).expect("no image was evicted");
++        assert_eq!((info.width, info.height), (3200, 2000), "image {id}");
++        assert_eq!(info.format, KittyFormat::Rgba, "image {id}");
++    }
++    assert_eq!(vt.kitty_placements().unwrap().len(), 3);
++}
++
+ /// Places the 2x2 image over 4x2 cells at the top-left corner.
+ fn draw_at_top(vt: &mut Vt) {
+     vt.feed(&apc("a=T,f=32,s=2,v=2,i=7,c=4,r=2,q=2", RGBA_2X2_B64));
+@@ -94,6 +150,39 @@ fn alternate_screen_has_its_own_images() {
+     assert_eq!(vt.kitty_placements().unwrap().len(), 1);
+ }
+ 
++#[test]
++fn clearing_frees_the_images_of_both_screens_and_keeps_text_and_support() {
++    let mut vt = graphics_vt();
++    let empty = vt.kitty_generation();
++    draw_at_top(&mut vt);
++    assert_ne!(vt.kitty_generation(), empty);
++    let stored = vt.kitty_generation();
++    vt.feed(b"text");
++    assert_eq!(vt.kitty_generation(), stored, "text moves no image stamp");
++    assert_eq!(vt.kitty_image_bytes(), 16);
++    // The primary screen's image counts while the alternate one shows.
++    vt.feed(b"\x1b[?1049h");
++    draw_at_top(&mut vt);
++    assert_eq!(vt.kitty_image_bytes(), 32);
++
++    vt.clear_kitty_images().unwrap();
++    assert_eq!(vt.kitty_image_bytes(), 0);
++    assert!(vt.kitty_placements().unwrap().is_empty());
++    vt.feed(b"\x1b[?1049l");
++    assert!(vt.kitty_image(7).is_none());
++    let frame = vt.frame(0).unwrap();
++    let shown: String = frame
++        .rows
++        .iter()
++        .flat_map(|row| &row.cells)
++        .map(|cell| cell.text.as_str())
++        .collect();
++    assert!(shown.contains("text"), "{shown:?}");
++
++    draw_at_top(&mut vt);
++    assert_eq!(vt.kitty_placements().unwrap().len(), 1);
++}
++
+ #[test]
+ fn rgb_upload_keeps_its_three_byte_pixels() {
+     let mut vt = graphics_vt();
+diff --git a/docs/runtime.md b/docs/runtime.md
+index af219e2..8da5718 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -266,10 +266,25 @@ Limits of this first version:
+ - **No history for a late viewer.** The core keeps no pixels, so a client that attaches later does not see images
+   drawn earlier, and each client shows only what it was attached for. With several viewers every one answers and
+   draws on its own.
+-- **Memory.** Each pane's VT keeps up to 64 MiB of image data per screen (the primary and the alternate screen count
+-  separately), and a decoded PNG may not exceed 64 MiB. The limit does not cap the transient buffers: a chunked
+-  upload while it arrives (up to 16 MiB per command) and the base64 text hc-tui builds when it sends an image to the
+-  host. Cached observers keep their images too.
++- **Memory.** Each pane's VT keeps up to 320 MB of decoded image data per screen (the primary and the alternate screen
++  count separately), Ghostty's own default, and drops the oldest image past it. A 3200x2000 screenshot decodes to
++  25.6 MB, so twelve fit; programs such as Claude Code send a picture once, so a dropped one does not come back. Memory
++  is used only for images a program has sent. All hidden panes (other tabs, panes a zoomed one covers) together keep at
++  most 1 GiB: past it, the pane hidden longest loses all its images, then the next, until the rest fits. Its text stays,
++  and it stores images again as soon as the program draws. hc-tui checks this when a pane is hidden and when a hidden
++  pane's images change. Panes on screen are never touched.
++
++  The worst case therefore depends on the panes on screen, not on how many are cached:
++
++  | Panes with images | On screen | One screen each | Primary and alternate screen full |
++  | --- | --- | --- | --- |
++  | 35 or 64 | 1 | 1.4 GB | 1.7 GB |
++  | 35 or 64 | 4 | 2.4 GB | 3.6 GB |
++
++  A decoded PNG may not exceed 64 MiB. The limits do not cap the transient buffers: a chunked upload while it arrives (up
++  to 16 MiB per command) and the base64 text hc-tui builds when it sends an image to the host.
++- **Slow viewers.** The core queues at most 4 MiB of output for a viewer. One that falls further behind gets a text
++  repaint instead of the backlog, so an image inside that backlog never arrives.
+ - **Sizes.** hc-tui always sends a placement with a size in whole cells (`c`, `r`), so an image smaller than one cell
+   grows to a cell. A placement cropped at the top is cut by whole cell rows, which ignores a pixel height that is not
+   a multiple of the cell height and the placement's `Y` offset. herdr 0.9.5 does the same.
+@@ -279,7 +294,7 @@ Limits of this first version:
+ - **Equal `z`.** libghostty yields placements in hash order of their image ids. hc-tui gives host ids in that order,
+   so two overlapping placements with the same `z` can stack differently from the program's own image ids.
+ - **In-flight upload size.** libghostty-vt exposes no limit for the chunks of one upload while they accumulate, nor for
+-  the number of placements. The 64 MiB limit applies once an image is stored.
++  the number of placements. The 320 MB limit applies once an image is stored.
+ - Scrolling an image out of view frees its upload; scrolling back sends it again.
+ 
+ ## Desktop notifications and sounds

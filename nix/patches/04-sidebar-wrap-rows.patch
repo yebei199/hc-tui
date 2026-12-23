@@ -1,0 +1,1035 @@
+feat(sidebar): add `wrap_rows` for long agent rows
+
+Long agent names were cut at the edge of the sidebar, so agents with
+similar names could not be told apart. With `[ui.sidebar.agents]
+wrap_rows = true` a row continues on a second line under its first text
+token. Clicks, scrolling, tree connectors and the focused background
+follow the taller row. Off by default.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4c354ec..41d1e19 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ### Added
+ 
++- hc-tui only: `[ui.sidebar.agents] wrap_rows = true` (default `false`) continues an agent row that does not fit the sidebar on a second line under its first text token, then `…`, instead of cutting it at one line. Clicks, scrolling, tree connectors and the focused background follow the taller row; `compact_sidebar` keeps one line per agent.
+ - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
+ - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
+ - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index b585a03..6056a86 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -91,6 +91,7 @@ mod sidebar_tab_rows_collapse;
+ mod sidebar_tab_rows_focus;
+ mod sidebar_tab_rows_short;
+ mod sidebar_tab_rows_worktree;
++mod sidebar_wrapped_rows;
+ mod size_notice_retarget;
+ mod sync_output;
+ mod update_card;
+diff --git a/crates/hc-tui/src/app/mod_tests/sidebar_wrapped_rows.rs b/crates/hc-tui/src/app/mod_tests/sidebar_wrapped_rows.rs
+new file mode 100644
+index 0000000..01d6372
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/sidebar_wrapped_rows.rs
+@@ -0,0 +1,76 @@
++//! Agent rows on two lines (`[ui.sidebar.agents] wrap_rows`) through the
++//! whole draw and mouse dispatch: every line of a row is the row.
++use super::agent_fixtures::{grouped_app, press, spaced};
++use super::*;
++use crate::sidebar::fixture::machine;
++use hc_proto::terminal::Terminal;
++use ratatui::layout::Rect;
++
++/// Twenty-four wide characters: more than one line of the default sidebar.
++const LONG: &str = "给侧边栏的长会话名做折行并且点第二行也能切换过去";
++
++fn named(address: &str, space: &str, created_ms: u64) -> Terminal {
++    let mut term = spaced(address, space, created_ms);
++    term.labels.insert("herdr.title".into(), LONG.into());
++    term
++}
++
++fn wrapping(terms: Vec<Terminal>, machines: Vec<hc_proto::machine::MachineView>) -> App {
++    let mut app = grouped_app(terms, machines);
++    app.shell.agents =
++        toml::from_str("wrap_rows = true\nrows = [['state_icon', 'pane']]\n").unwrap();
++    app.focused = Some("t1".into());
++    app.refresh_projection();
++    app
++}
++
++/// The cell four columns into the second line of `rect`.
++fn second_line(rect: Rect) -> Rect {
++    assert_eq!(rect.height, 2, "the row wrapped");
++    Rect::new(rect.x + 4, rect.y + 1, 1, 1)
++}
++
++#[tokio::test]
++async fn a_click_on_the_second_line_focuses_that_agent() {
++    let mut app = wrapping(vec![named("t1", "S", 0), named("t2", "S", 1)], vec![]);
++    draw_to(&mut app, 120, 40);
++    let rects = app.hit_map.agents.clone();
++    assert_eq!(rects.len(), 2);
++    assert_eq!(rects[1].0.y, rects[0].0.bottom(), "no gap, no overlap");
++    press(&mut app, second_line(rects[1].0));
++    assert_eq!(app.focused.as_deref(), Some("t2"));
++    press(&mut app, second_line(rects[0].0));
++    assert_eq!(app.focused.as_deref(), Some("t1"));
++}
++
++#[tokio::test]
++async fn a_click_on_the_second_line_focuses_an_agent_of_another_machine() {
++    let mut app = wrapping(
++        vec![named("t1", "S", 0), named("host-a/t3", "S", 0)],
++        vec![machine("host-a", "connected")],
++    );
++    draw_to(&mut app, 120, 40);
++    let (rect, _, _) = app
++        .hit_map
++        .endpoint_agents
++        .iter()
++        .find(|(_, _, pane)| pane == "host-a/t3")
++        .cloned()
++        .expect("a row for host-a/t3");
++    press(&mut app, second_line(rect));
++    assert_eq!(app.focused.as_deref(), Some("host-a/t3"));
++}
++
++#[tokio::test]
++async fn the_compact_sidebar_keeps_one_line_per_agent() {
++    let mut app = wrapping(vec![named("t1", "S", 0), named("t2", "S", 1)], vec![]);
++    app.shell.compact_sidebar = true;
++    draw_to(&mut app, 120, 40);
++    let heights = app
++        .hit_map
++        .agents
++        .iter()
++        .map(|(rect, _)| rect.height)
++        .collect::<Vec<_>>();
++    assert_eq!(heights, [1, 1]);
++}
+diff --git a/crates/hc-tui/src/chrome/agent_row_render.rs b/crates/hc-tui/src/chrome/agent_row_render.rs
+index 047c0f3..2e22c56 100644
+--- a/crates/hc-tui/src/chrome/agent_row_render.rs
++++ b/crates/hc-tui/src/chrome/agent_row_render.rs
+@@ -1,6 +1,21 @@
+-//! Agent row buffer renderer (kept separate from row assembly to keep module
+-//! sizes focused).
++//! Agent row layout and buffer renderer (kept separate from row assembly to
++//! keep module sizes focused). The list measures a row with the same lines
++//! it later draws, so heights, hits and cells cannot disagree.
+ use super::*;
++use ratatui::text::Span;
++
++impl AgentRow {
++    /// The lines the row takes in a list `width` cells wide.
++    pub(crate) fn height(&self, width: u16, config: &super::super::ClientShellConfig) -> usize {
++        if self.compact {
++            1
++        } else if config.agents.wrap_rows {
++            row_lines(self, width, config).len()
++        } else {
++            self.rows.len()
++        }
++    }
++}
+ 
+ pub(crate) fn render_agent_row(
+     buffer: &mut Buffer,
+@@ -14,73 +29,116 @@ pub(crate) fn render_agent_row(
+     } else {
+         Style::default()
+     };
+-    let name_style = if row.focused {
++    let lines = row_lines(row, rect.width, config);
++    for (index, line) in lines.into_iter().take(rect.height as usize).enumerate() {
++        Paragraph::new(line).style(row_style).render(
++            Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
++            buffer,
++        );
++    }
++    if let (Some(toggle), Some(expanded)) = (helper_toggle_rect(rect), row.parent_toggle) {
++        let chevron = if expanded { " ▾" } else { " ▸" };
++        put_text(
++            buffer,
++            toggle.x,
++            toggle.y,
++            toggle.width,
++            chevron,
++            row_style.fg(palette.overlay0),
++        );
++    }
++}
++
++/// The row's token rows laid out `width` cells wide. With `wrap_rows` a token
++/// row that holds text may take two lines; otherwise each takes one.
++fn row_lines(
++    row: &AgentRow,
++    width: u16,
++    config: &super::super::ClientShellConfig,
++) -> Vec<Line<'static>> {
++    let palette = &config.palette;
++    let name_style = Style::default()
++        .fg(if row.focused {
++            palette.text
++        } else {
++            palette.subtext0
++        })
++        .add_modifier(Modifier::BOLD);
++    let status_style = Style::default().fg(status_color(row.status, palette));
++    let secondary = Style::default().fg(palette.overlay0);
++    // An ordinary row's indent stays unstyled, as before nesting.
++    let tree_style = if row.levels.is_empty() {
+         Style::default()
+-            .fg(palette.text)
+-            .add_modifier(Modifier::BOLD)
+     } else {
+-        Style::default()
+-            .fg(palette.subtext0)
+-            .add_modifier(Modifier::BOLD)
++        secondary
+     };
+-    let status_style = Style::default().fg(status_color(row.status, palette));
+-    let secondary = Style::default().fg(palette.overlay0);
+     let icon = (
+         status_icon(row.status, config.status_indicators),
+-        Style::default().fg(status_color(row.status, palette)),
++        status_style,
+     );
++    let icon_only = [vec![ResolvedToken {
++        kind: ResolvedTokenKind::StateIcon,
++        style: Default::default(),
++    }]];
+     let rows = if row.rows.is_empty() {
+-        vec![vec![ResolvedToken {
+-            kind: ResolvedTokenKind::StateIcon,
+-            style: Default::default(),
+-        }]]
++        &icon_only[..]
+     } else {
+-        row.rows.clone()
++        &row.rows[..]
+     };
+-    for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
++    let later_tree = super::super::agent_nesting::tree_lines(&row.levels, false);
++    let mut lines = Vec::with_capacity(rows.len());
++    for (index, tokens) in rows.iter().enumerate() {
+         // A nested row hangs under its parent's: the tree lines of its
+         // levels come first, and the text starts where it would without them.
+-        let lines = super::super::agent_nesting::tree_lines(&row.levels, index == 0);
+-        let indent = 1 + lines.chars().count();
+-        let mut spans = vec![ratatui::text::Span::raw(" ")];
+-        if row.levels.is_empty() {
+-            // An ordinary row's indent stays unstyled, as before nesting.
+-            spans.push(ratatui::text::Span::raw(lines));
++        let tree = super::super::agent_nesting::tree_lines(&row.levels, index == 0);
++        let tree_width = tree.chars().count();
++        let available = (width as usize).saturating_sub(1 + tree_width);
++        // The helper chevron sits at the end of the row's first line only.
++        let reserved = (index == 0 && row.parent_toggle.is_some())
++            .then(|| helper_toggle_rect(Rect::new(0, 0, width, 1)))
++            .flatten()
++            .map_or(0, |toggle| toggle.width as usize);
++        let first_width = available.saturating_sub(reserved);
++        let spans = |max_width: usize| {
++            resolved_token_spans(
++                tokens,
++                icon,
++                status_style,
++                name_style,
++                secondary,
++                secondary,
++                palette,
++                max_width,
++            )
++        };
++        let wraps = config.agents.wrap_rows
++            && !row.compact
++            && first_width >= 2
++            && tokens.iter().any(|token| token.kind.text_value().is_some());
++        let parts = if wraps {
++            super::row_wrap::wrap_token_spans(
++                tokens,
++                &spans(usize::MAX),
++                icon.0,
++                (first_width, available),
++            )
+         } else {
+-            spans.push(ratatui::text::Span::styled(lines, secondary));
+-        }
+-        let toggle_rect = (index == 0 && row.parent_toggle.is_some())
+-            .then(|| helper_toggle_rect(rect))
+-            .flatten();
+-        let reserved = toggle_rect.map_or(0, |toggle| toggle.width);
+-        spans.extend(resolved_token_spans(
+-            tokens,
+-            icon,
+-            status_style,
+-            name_style,
+-            secondary,
+-            secondary,
+-            palette,
+-            rect.width
+-                .saturating_sub(indent as u16)
+-                .saturating_sub(reserved) as usize,
+-        ));
+-        Paragraph::new(Line::from(spans)).style(row_style).render(
+-            Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
+-            buffer,
+-        );
+-        if let (Some(toggle), Some(expanded)) = (toggle_rect, row.parent_toggle) {
+-            let chevron = if expanded { " ▾" } else { " ▸" };
+-            put_text(
+-                buffer,
+-                toggle.x,
+-                toggle.y,
+-                toggle.width,
+-                chevron,
+-                row_style.fg(palette.overlay0),
+-            );
++            vec![spans(first_width)]
++        };
++        for (part, content) in parts.into_iter().enumerate() {
++            // A continuation keeps the branches that pass the row, cut to
++            // the columns the token row's own tree takes.
++            let tree = if part == 0 {
++                tree.clone()
++            } else {
++                later_tree.chars().take(tree_width).collect()
++            };
++            let mut line = vec![Span::raw(" "), Span::styled(tree, tree_style)];
++            line.extend(content);
++            lines.push(Line::from(line));
+         }
+     }
++    lines
+ }
+ 
+ pub(super) fn sidebar_status_text(status: AgentStatus) -> &'static str {
+diff --git a/crates/hc-tui/src/chrome/agent_row_wrap.rs b/crates/hc-tui/src/chrome/agent_row_wrap.rs
+new file mode 100644
+index 0000000..ed6e5e8
+--- /dev/null
++++ b/crates/hc-tui/src/chrome/agent_row_wrap.rs
+@@ -0,0 +1,177 @@
++// Derived from src/ui/sidebar/wrap.rs of a herdr fork (Apache-2.0).
++//! Lays one resolved token row over at most two sidebar lines.
++
++use ratatui::{style::Style, text::Span};
++use unicode_segmentation::UnicodeSegmentation;
++
++use crate::chrome::spans::fixed_token_width;
++use crate::chrome::text::display_width;
++use crate::chrome::tokens::{ResolvedToken, separator};
++
++/// A second line narrower than this drops the hanging indent instead.
++const MIN_SECOND_LINE_WIDTH: usize = 6;
++
++/// One grapheme cluster: the unit the terminal draws, so a wide character or
++/// a combined emoji is never split.
++#[derive(Clone, Copy)]
++struct Cluster<'a> {
++    text: &'a str,
++    width: usize,
++    style: Style,
++}
++
++impl Cluster<'_> {
++    fn is_space(&self) -> bool {
++        self.text.chars().all(char::is_whitespace)
++    }
++}
++
++/// Lays the untruncated `spans` of `resolved` over one line of `first_width`
++/// cells and, when they do not fit, a second of `second_width`. The second
++/// line hangs under the first text token, its indent a leading span, and ends
++/// in `…` when text is left over.
++pub(super) fn wrap_token_spans(
++    resolved: &[ResolvedToken],
++    spans: &[Span<'static>],
++    state_icon: &str,
++    (first_width, second_width): (usize, usize),
++) -> Vec<Vec<Span<'static>>> {
++    let clusters = spans
++        .iter()
++        .flat_map(|span| {
++            span.content.graphemes(true).map(move |text| Cluster {
++                text,
++                width: display_width(text),
++                style: span.style,
++            })
++        })
++        .collect::<Vec<_>>();
++    if width_of(&clusters) <= first_width {
++        return vec![merge(&clusters)];
++    }
++    let fitting = fit_count(&clusters, first_width);
++    if fitting == 0 {
++        return vec![ellipsize(&clusters, first_width)];
++    }
++    let lead = leading_width(resolved, state_icon);
++    let hang = if second_width.saturating_sub(lead) < MIN_SECOND_LINE_WIDTH {
++        0
++    } else {
++        lead
++    };
++    let rest_width = second_width - hang;
++    let split = break_point(&clusters, fitting, fit_count(&clusters, lead), rest_width);
++    let mut lines = vec![merge(trim_end(&clusters[..split]))];
++    let rest = trim_start(&clusters[split..]);
++    if !rest.is_empty() {
++        let mut second = Vec::new();
++        if hang > 0 {
++            second.push(Span::raw(" ".repeat(hang)));
++        }
++        second.extend(if width_of(rest) <= rest_width {
++            merge(rest)
++        } else {
++            ellipsize(rest, rest_width)
++        });
++        lines.push(second);
++    }
++    lines
++}
++
++/// The cells the icon and status tokens take before the first text token.
++fn leading_width(resolved: &[ResolvedToken], state_icon: &str) -> usize {
++    let first_text = resolved
++        .iter()
++        .position(|token| token.kind.text_value().is_some())
++        .unwrap_or(0);
++    resolved[..first_text]
++        .iter()
++        .zip(&resolved[1..])
++        .map(|(token, next)| {
++            fixed_token_width(&token.kind, state_icon) + display_width(separator(token, next))
++        })
++        .sum()
++}
++
++/// Where the first line ends, given that `fitting` clusters (fewer than all)
++/// fit on it: at a word boundary after the `lead` clusters when the word
++/// pushed down fits the second line, otherwise after the last that fits.
++fn break_point(clusters: &[Cluster], fitting: usize, lead: usize, rest_width: usize) -> usize {
++    if clusters[fitting].is_space() {
++        return fitting;
++    }
++    (lead + 1..=fitting)
++        .rev()
++        .find(|&at| can_break(&clusters[at - 1], &clusters[at]))
++        .filter(|&at| width_of(first_word(&clusters[at..])) <= rest_width)
++        .unwrap_or(fitting)
++}
++
++/// A line may break anywhere but inside a run of narrow non-space clusters (a
++/// Latin word), where only a hyphen or slash ends a word. Wide scripts such as
++/// Chinese break between any two characters.
++fn can_break(before: &Cluster, after: &Cluster) -> bool {
++    let in_word = |cluster: &Cluster| cluster.width < 2 && !cluster.is_space();
++    !(in_word(before) && in_word(after)) || matches!(before.text, "-" | "/")
++}
++
++fn first_word<'a, 'b>(clusters: &'a [Cluster<'b>]) -> &'a [Cluster<'b>] {
++    let end = (1..clusters.len())
++        .find(|&at| can_break(&clusters[at - 1], &clusters[at]))
++        .unwrap_or(clusters.len());
++    &clusters[..end]
++}
++
++/// As many of `clusters` (at least one) as fit `width` cells with a `…` after.
++fn ellipsize(clusters: &[Cluster], width: usize) -> Vec<Span<'static>> {
++    let keep = fit_count(clusters, width.saturating_sub(1));
++    let mut kept = trim_end(&clusters[..keep]).to_vec();
++    kept.push(Cluster {
++        text: "…",
++        width: 1,
++        style: clusters[keep.saturating_sub(1)].style,
++    });
++    merge(&kept)
++}
++
++/// How many leading clusters fit `width` cells.
++fn fit_count(clusters: &[Cluster], width: usize) -> usize {
++    let mut used = 0;
++    clusters
++        .iter()
++        .take_while(|cluster| {
++            used += cluster.width;
++            used <= width
++        })
++        .count()
++}
++
++fn width_of(clusters: &[Cluster]) -> usize {
++    clusters.iter().map(|cluster| cluster.width).sum()
++}
++
++fn trim_end<'a, 'b>(clusters: &'a [Cluster<'b>]) -> &'a [Cluster<'b>] {
++    let end = clusters
++        .iter()
++        .rposition(|cluster| !cluster.is_space())
++        .map_or(0, |last| last + 1);
++    &clusters[..end]
++}
++
++fn trim_start<'a, 'b>(clusters: &'a [Cluster<'b>]) -> &'a [Cluster<'b>] {
++    let start = clusters
++        .iter()
++        .position(|cluster| !cluster.is_space())
++        .unwrap_or(clusters.len());
++    &clusters[start..]
++}
++
++fn merge(clusters: &[Cluster]) -> Vec<Span<'static>> {
++    clusters
++        .chunk_by(|left, right| left.style == right.style)
++        .map(|run| {
++            let text = run.iter().map(|cluster| cluster.text).collect::<String>();
++            Span::styled(text, run[0].style)
++        })
++        .collect()
++}
+diff --git a/crates/hc-tui/src/chrome/agent_rows.rs b/crates/hc-tui/src/chrome/agent_rows.rs
+index 8b4df63..a8903c3 100644
+--- a/crates/hc-tui/src/chrome/agent_rows.rs
++++ b/crates/hc-tui/src/chrome/agent_rows.rs
+@@ -82,13 +82,13 @@ pub(crate) enum PanelRow {
+ }
+ 
+ impl PanelRow {
+-    pub(super) fn lines(&self) -> usize {
++    /// The lines the entry takes in a list `width` cells wide.
++    pub(super) fn lines(&self, width: u16, config: &super::ClientShellConfig) -> usize {
+         match self {
+             PanelRow::Space { gap, .. }
+             | PanelRow::PinnedHeader { gap, .. }
+             | PanelRow::IdleHeader { gap, .. } => 1 + usize::from(*gap),
+-            PanelRow::Agent(row) if row.compact => 1,
+-            PanelRow::Agent(row) => row.rows.len(),
++            PanelRow::Agent(row) => row.height(width, config),
+             PanelRow::HelperSummary { .. } => 1,
+         }
+     }
+@@ -394,5 +394,7 @@ pub(super) fn render_helper_summary(
+ 
+ #[path = "agent_row_render.rs"]
+ mod row_render;
++#[path = "agent_row_wrap.rs"]
++mod row_wrap;
+ pub(crate) use row_render::render_agent_row;
+ use row_render::sidebar_status_text;
+diff --git a/crates/hc-tui/src/chrome/agent_tree_fixture.rs b/crates/hc-tui/src/chrome/agent_tree_fixture.rs
+index 704b9ef..46c9762 100644
+--- a/crates/hc-tui/src/chrome/agent_tree_fixture.rs
++++ b/crates/hc-tui/src/chrome/agent_tree_fixture.rs
+@@ -66,7 +66,7 @@ pub(crate) fn entries(snapshot: &ClientShellSnapshot, shell: &ClientShellConfig)
+ /// `row` drawn in a `width`-wide buffer.
+ #[rustfmt::skip]
+ pub(crate) fn buffer(row: &AgentRow, shell: &ClientShellConfig, width: u16) -> Buffer {
+-    let height = row.rows.len().max(1) as u16;
++    let height = row.height(width, shell).max(1) as u16;
+     let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+     super::agents::render_agent_row(&mut buffer, Rect::new(0, 0, width, height), row, shell);
+     buffer
+diff --git a/crates/hc-tui/src/chrome/agent_wrap_tests.rs b/crates/hc-tui/src/chrome/agent_wrap_tests.rs
+new file mode 100644
+index 0000000..9a5c1ea
+--- /dev/null
++++ b/crates/hc-tui/src/chrome/agent_wrap_tests.rs
+@@ -0,0 +1,259 @@
++//! `[ui.sidebar.agents] wrap_rows`: a row too long for the panel takes a
++//! second line, and heights, hits, tree lines and scrolling follow it.
++
++use crate::chrome::ClientShellConfig;
++use crate::chrome::agent_tree_fixture::{NEST, config, worker};
++use crate::chrome::render::ShellHitMap;
++use crate::chrome::text::display_width;
++use crate::config::AgentPanelSortConfig::Spaces;
++use crate::project::project_with_options;
++use crate::sidebar::fixture::{agent, view};
++use hc_proto::terminal::Terminal;
++use ratatui::{buffer::Buffer, layout::Rect};
++
++/// The rows of the panel's own heading, above the list.
++const HEADING: u16 = 3;
++/// Twelve wide characters: 24 cells.
++const LONG: &str = "侧边栏长名字折成两行显示";
++
++/// The panel with one `state_icon pane` row per agent and wrapping on.
++fn wrapping() -> ClientShellConfig {
++    with_agents("wrap_rows = true\nrows = [['state_icon', 'pane']]\n")
++}
++
++fn with_agents(text: &str) -> ClientShellConfig {
++    let mut shell = config(Spaces, false);
++    shell.agents = toml::from_str(text).unwrap();
++    shell
++}
++
++/// A working agent whose pane was named `name` by hand.
++fn named(address: &str, name: &str, created_ms: u64) -> Terminal {
++    let mut term = agent(address, "working");
++    term.created_ms = created_ms;
++    term.labels.insert("herdr.space".into(), "acme-shop".into());
++    term.labels.insert("herdr.title".into(), name.into());
++    term
++}
++
++struct Panel {
++    buffer: Buffer,
++    hits: ShellHitMap,
++    scroll: usize,
++}
++
++impl Panel {
++    /// The list's lines, trailing blanks cut. The cell a wide character
++    /// covers is skipped, so the text reads as it does on screen.
++    fn lines(&self) -> Vec<String> {
++        let mut lines = (HEADING..self.buffer.area.height)
++            .map(|y| {
++                let mut line = String::new();
++                let mut x = 0;
++                while x < self.buffer.area.width {
++                    let symbol = self.buffer[(x, y)].symbol();
++                    line.push_str(symbol);
++                    x += display_width(symbol).max(1) as u16;
++                }
++                line.trim_end().to_owned()
++            })
++            .collect::<Vec<_>>();
++        while lines.last().is_some_and(String::is_empty) {
++            lines.pop();
++        }
++        lines
++    }
++
++    /// Each agent's first list line and height.
++    fn rows(&self) -> Vec<(&str, u16, u16)> {
++        self.hits
++            .agents
++            .iter()
++            .map(|(rect, pane)| (pane.as_str(), rect.y - HEADING, rect.height))
++            .collect()
++    }
++}
++
++/// The panel drawn `width` cells wide with `body` list lines, `t1` focused.
++fn panel(terms: Vec<Terminal>, shell: &ClientShellConfig, (width, body): (u16, u16)) -> Panel {
++    scrolled(terms, shell, (width, body), "t1", (0, false))
++}
++
++fn scrolled(
++    terms: Vec<Terminal>,
++    shell: &ClientShellConfig,
++    (width, body): (u16, u16),
++    focused: &str,
++    (mut scroll, mut reveal): (usize, bool),
++) -> Panel {
++    let snapshot = project_with_options(&view(terms, vec![]), Some(focused), NEST).snapshot;
++    let area = Rect::new(0, 0, width, HEADING + body);
++    let mut buffer = Buffer::empty(area);
++    let mut hits = ShellHitMap::default();
++    super::render_agent_panel(
++        &mut buffer,
++        area,
++        &snapshot,
++        shell,
++        &Default::default(),
++        &mut scroll,
++        &mut reveal,
++        &mut hits,
++    );
++    Panel {
++        buffer,
++        hits,
++        scroll,
++    }
++}
++
++#[test]
++fn a_long_chinese_name_continues_under_its_first_character() {
++    let drawn = panel(
++        vec![named("t1", LONG, 0), named("t2", "短名", 1)],
++        &wrapping(),
++        (16, 6),
++    );
++    // 13 cells are left for the name: six characters, and no half of a seventh.
++    assert_eq!(
++        drawn.lines(),
++        [" ● 侧边栏长名字", "   折成两行显示", " ● 短名"]
++    );
++    assert_eq!(drawn.rows(), [("t1", 0, 2), ("t2", 2, 1)]);
++    let active = wrapping().palette.active_row_bg;
++    for x in 0..16 {
++        for y in 0..2 {
++            assert_eq!(drawn.buffer[(x, HEADING + y)].bg, active, "({x},{y})");
++        }
++        assert_ne!(drawn.buffer[(x, HEADING + 2)].bg, active, "({x},2)");
++    }
++}
++
++#[test]
++fn a_row_that_fits_exactly_stays_on_one_line() {
++    let fits = panel(vec![named("t1", "侧边栏长名字x", 0)], &wrapping(), (16, 6));
++    assert_eq!(fits.lines(), [" ● 侧边栏长名字x"]);
++    let over = panel(vec![named("t1", "侧边栏长名字xy", 0)], &wrapping(), (16, 6));
++    // A Latin word moves down whole.
++    assert_eq!(over.lines(), [" ● 侧边栏长名字", "   xy"]);
++}
++
++#[test]
++fn what_would_need_a_third_line_is_ellipsized() {
++    let name = "给侧边栏的长会话名做折行并且第二行也放不下";
++    let drawn = panel(vec![named("t1", name, 0)], &wrapping(), (16, 6));
++    assert_eq!(drawn.lines(), [" ● 给侧边栏的长", "   会话名做折行…"]);
++    assert_eq!(drawn.rows(), [("t1", 0, 2)]);
++}
++
++#[test]
++fn rows_keep_one_line_unless_asked() {
++    let shell = with_agents("rows = [['state_icon', 'pane']]\n");
++    let drawn = panel(vec![named("t1", LONG, 0)], &shell, (16, 6));
++    assert_eq!(drawn.lines(), [" ● 侧边栏长名字…"]);
++    assert_eq!(drawn.rows(), [("t1", 0, 1)]);
++}
++
++#[test]
++fn each_configured_row_wraps_on_its_own() {
++    let shell =
++        with_agents("wrap_rows = true\nrows = [['state_icon', 'pane'], ['status_message']]\n");
++    let mut term = named("t1", "短名", 0);
++    term.status.as_mut().unwrap().msg = "two shells still running".into();
++    let drawn = panel(vec![term], &shell, (20, 6));
++    assert_eq!(
++        drawn.lines(),
++        [" ● 短名", "   two shells still", "   running"]
++    );
++    assert_eq!(drawn.rows(), [("t1", 0, 3)]);
++}
++
++#[test]
++fn the_tree_lines_pass_a_wrapped_worker_and_start_below_a_wrapped_parent() {
++    let terms = vec![
++        named("t1", "给长名字的会话折成两行", 0),
++        worker(
++            ("t2", "修复侧边栏的连接线显示"),
++            "t1",
++            Some("working"),
++            "codex",
++            1,
++        ),
++        worker(("t3", "task-2"), "t1", Some("working"), "codex", 2),
++    ];
++    let drawn = panel(terms, &wrapping(), (20, 8));
++    assert_eq!(
++        drawn.lines(),
++        [
++            " ● 给长名字的会话折",
++            "   成两行",
++            " ├ ● 修复侧边栏的连",
++            " │   接线显示",
++            " └ ● task-2",
++        ]
++    );
++    assert_eq!(drawn.rows(), [("t1", 0, 2), ("t2", 2, 2), ("t3", 4, 1)]);
++}
++
++#[test]
++fn the_helper_chevron_stays_on_a_wrapped_parents_first_line() {
++    let mut shell = wrapping();
++    shell.fold_worker_helpers = true;
++    let parent = named("t1", "给长名字的会话折成两行", 0);
++    let blocked = worker(("t2", "task-1"), "t1", Some("blocked"), "codex", 1);
++    let drawn = panel(vec![parent.clone(), blocked], &shell, (20, 8));
++    let lines = drawn.lines();
++    // The chevron's two cells push one more character down.
++    assert_eq!(lines[..2], [" ● 给长名字的会话  ▸", "   折成两行"]);
++    let toggles = drawn
++        .hits
++        .extra
++        .agent_helper_toggles
++        .iter()
++        .map(|(rect, _, pane)| (*rect, pane.as_str()))
++        .collect::<Vec<_>>();
++    assert_eq!(toggles, [(Rect::new(18, HEADING, 2, 1), "t1")]);
++
++    // A summary row follows the parent's second line.
++    let hidden = worker(("t2", "task-1"), "t1", Some("working"), "codex", 1);
++    let drawn = panel(vec![parent, hidden], &shell, (20, 8));
++    assert!(drawn.lines()[2].ends_with("▸ +1 helper"));
++    let summary = drawn.hits.extra.agent_helper_summaries[0].0;
++    assert_eq!((summary.y, summary.height), (HEADING + 2, 1));
++}
++
++#[test]
++fn a_list_of_mixed_heights_scrolls_to_its_end_and_reveals_the_focused_row() {
++    let terms = || {
++        vec![
++            named("t1", LONG, 0),
++            named("t2", "短名", 1),
++            named("t3", LONG, 2),
++            named("t4", "短名", 3),
++        ]
++    };
++    // Six lines of rows in a list of four; a row that would be cut is not drawn.
++    let top = panel(terms(), &wrapping(), (16, 4));
++    assert_eq!(top.rows(), [("t1", 0, 2), ("t2", 2, 1)]);
++    assert_eq!(top.hits.agent_max_scroll, 1);
++
++    let end = [("t2", 0, 1), ("t3", 1, 2), ("t4", 3, 1)];
++    let past = scrolled(terms(), &wrapping(), (16, 4), "t1", (99, false));
++    assert_eq!((past.scroll, past.rows()), (1, end.to_vec()));
++    let revealed = scrolled(terms(), &wrapping(), (16, 4), "t4", (0, true));
++    assert_eq!((revealed.scroll, revealed.rows()), (1, end.to_vec()));
++}
++
++#[test]
++fn the_scrollbars_column_counts_when_rows_are_measured() {
++    let terms = (0..3)
++        .map(|n| named(&format!("t{}", n + 1), "侧边栏长名字x", n))
++        .collect();
++    let drawn = panel(terms, &wrapping(), (16, 2));
++    assert_eq!(drawn.rows(), [("t1", 0, 2)]);
++    assert_eq!(drawn.hits.agents[0].0.width, 15);
++    assert_eq!(drawn.hits.agent_scrollbar.x, 15);
++    let lines = drawn.lines();
++    assert!(lines[0].starts_with(" ● 侧边栏长名字"), "{lines:?}");
++    assert!(lines[1].starts_with("   x"), "{lines:?}");
++}
+diff --git a/crates/hc-tui/src/chrome/agents.rs b/crates/hc-tui/src/chrome/agents.rs
+index a4492c4..5ec4054 100644
+--- a/crates/hc-tui/src/chrome/agents.rs
++++ b/crates/hc-tui/src/chrome/agents.rs
+@@ -113,7 +113,7 @@ pub(crate) fn render_agent_panel_with_folds(
+         agent_scroll,
+         hits,
+         target,
+-        PanelRow::lines,
++        |row, width| row.lines(width, config),
+         |buffer, rect, row, hits| match row {
+             PanelRow::Agent(row) => {
+                 if config.mouse_capture
+@@ -213,7 +213,7 @@ pub(crate) fn render_agent_list<T>(
+     agent_scroll: &mut usize,
+     hits: &mut ShellHitMap,
+     reveal: Option<usize>,
+-    row_lines: impl Fn(&T) -> usize,
++    row_lines: impl Fn(&T, u16) -> usize,
+     render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
+ ) {
+     render_agent_list_with_layout(
+@@ -244,7 +244,7 @@ pub(super) fn render_agent_list_with_layout<T>(
+     agent_scroll: &mut usize,
+     hits: &mut ShellHitMap,
+     reveal: Option<usize>,
+-    row_lines: impl Fn(&T) -> usize,
++    row_lines: impl Fn(&T, u16) -> usize,
+     mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
+ ) {
+     let body = Rect::new(
+@@ -271,15 +271,26 @@ pub(super) fn render_agent_list_with_layout<T>(
+         return;
+     }
+ 
+-    let row_heights = rows
+-        .iter()
+-        .map(|row| row_lines(row).max(1).min(u16::MAX as usize) as u16)
+-        .collect::<Vec<_>>();
++    let measure = |width: u16| {
++        rows.iter()
++            .map(|row| row_lines(row, width).clamp(1, u16::MAX as usize) as u16)
++            .collect::<Vec<_>>()
++    };
++    let mut content_width = body.width;
++    let mut row_heights = measure(content_width);
+     let gaps = rows
+         .iter()
+         .enumerate()
+         .map(|(index, _)| if index + 1 < rows.len() { row_gap } else { 0 })
+         .collect::<Vec<_>>();
++    let overflows = super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, 0)
++        .max_offset_from_bottom
++        > 0;
++    if overflows && body.width > 1 {
++        // The scrollbar takes a column, so a wrapped row may need another line.
++        content_width -= 1;
++        row_heights = measure(content_width);
++    }
+     if let Some(target) = reveal {
+         *agent_scroll = super::scroll::list_scroll_start_to_reveal(
+             &row_heights,
+@@ -297,7 +308,6 @@ pub(super) fn render_agent_list_with_layout<T>(
+         .max_offset_from_bottom
+         .saturating_sub(metrics.offset_from_bottom);
+     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
+-    let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+     let mut y = body.y;
+     for (index, row) in rows.iter().enumerate().skip(*agent_scroll) {
+         let height = row_heights[index].min(body.height);
+@@ -333,3 +343,7 @@ mod names_tests;
+ #[cfg(test)]
+ #[path = "agent_connector_tests.rs"]
+ mod connector_tests;
++
++#[cfg(test)]
++#[path = "agent_wrap_tests.rs"]
++mod wrap_tests;
+diff --git a/crates/hc-tui/src/chrome/endpoint_agents.rs b/crates/hc-tui/src/chrome/endpoint_agents.rs
+index a777f97..8d0ea21 100644
+--- a/crates/hc-tui/src/chrome/endpoint_agents.rs
++++ b/crates/hc-tui/src/chrome/endpoint_agents.rs
+@@ -145,7 +145,7 @@ pub(super) fn render_expanded_with_compact(
+         agent_scroll,
+         hits,
+         target,
+-        PanelEntry::lines,
++        |entry, width| entry.lines(width, config),
+         |buffer, rect, entry, hits| match entry {
+             PanelEntry::Space {
+                 label,
+@@ -341,18 +341,12 @@ pub(super) enum PanelEntry {
+ }
+ 
+ impl PanelEntry {
+-    fn lines(&self) -> usize {
++    fn lines(&self, width: u16, config: &super::ClientShellConfig) -> usize {
+         match self {
+             PanelEntry::Space { gap, .. }
+             | PanelEntry::PinnedHeader { gap, .. }
+             | PanelEntry::IdleHeader { gap, .. } => 1 + usize::from(*gap),
+-            PanelEntry::Agent(row) => {
+-                if row.agent.compact {
+-                    1
+-                } else {
+-                    row.agent.rows.len()
+-                }
+-            }
++            PanelEntry::Agent(row) => row.agent.height(width, config),
+             PanelEntry::HelperSummary { .. } => 1,
+         }
+     }
+diff --git a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
+index 9028ef2..d1204d1 100644
+--- a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
++++ b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
+@@ -210,7 +210,7 @@ pub(super) fn render_compact_agent_panel(
+         agent_scroll,
+         hits,
+         target,
+-        PanelRow::lines,
++        |row, width| row.lines(width, config),
+         |buffer, rect, row, hits| match row {
+             PanelRow::Agent(row) => {
+                 if let Some(meta) = snapshot_agent_meta(snapshot, &row.pane_id) {
+diff --git a/crates/hc-tui/src/chrome/spans.rs b/crates/hc-tui/src/chrome/spans.rs
+index e8ffecd..3a67ae3 100644
+--- a/crates/hc-tui/src/chrome/spans.rs
++++ b/crates/hc-tui/src/chrome/spans.rs
+@@ -73,15 +73,7 @@ pub(crate) fn resolved_token_spans(
+ ) -> Vec<Span<'static>> {
+     let fixed_widths = resolved
+         .iter()
+-        .map(|token| match &token.kind {
+-            ResolvedTokenKind::StateIcon => display_width(state_icon.0),
+-            ResolvedTokenKind::GitStatus { ahead, behind } => {
+-                usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
+-                    + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
+-                    + usize::from(*ahead > 0 && *behind > 0)
+-            }
+-            _ => 0,
+-        })
++        .map(|token| fixed_token_width(&token.kind, state_icon.0))
+         .collect::<Vec<_>>();
+     let flexible_widths = resolved
+         .iter()
+@@ -235,6 +227,19 @@ pub(crate) fn resolved_token_spans(
+     spans
+ }
+ 
++/// The cells of a token that is never truncated; 0 for a text token.
++pub(super) fn fixed_token_width(kind: &ResolvedTokenKind, state_icon: &str) -> usize {
++    match kind {
++        ResolvedTokenKind::StateIcon => display_width(state_icon),
++        ResolvedTokenKind::GitStatus { ahead, behind } => {
++            usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
++                + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
++                + usize::from(*ahead > 0 && *behind > 0)
++        }
++        _ => 0,
++    }
++}
++
+ fn apply_token_style(mut style: Style, patch: SidebarTokenStyle) -> Style {
+     if let Some(foreground) = patch.fg {
+         style = style.fg(foreground.ratatui());
+diff --git a/crates/hc-tui/src/chrome/tokens.rs b/crates/hc-tui/src/chrome/tokens.rs
+index dd95061..17f3eba 100644
+--- a/crates/hc-tui/src/chrome/tokens.rs
++++ b/crates/hc-tui/src/chrome/tokens.rs
+@@ -28,7 +28,7 @@ pub(crate) enum ResolvedTokenKind {
+ }
+ 
+ impl ResolvedTokenKind {
+-    fn text_value(&self) -> Option<&str> {
++    pub(super) fn text_value(&self) -> Option<&str> {
+         match self {
+             Self::StateText(value)
+             | Self::Machine(value)
+diff --git a/crates/hc-tui/src/config/sidebar.rs b/crates/hc-tui/src/config/sidebar.rs
+index 71fc10f..e2d47e1 100644
+--- a/crates/hc-tui/src/config/sidebar.rs
++++ b/crates/hc-tui/src/config/sidebar.rs
+@@ -339,6 +339,8 @@ pub struct AgentsSidebarConfig {
+     #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
+     pub rows_by_agent: BTreeMap<String, AgentSidebarRows>,
+     pub row_gap: u16,
++    /// hc-tui only: a row too long for the panel continues on a second line.
++    pub wrap_rows: bool,
+ }
+ 
+ impl AgentsSidebarConfig {
+@@ -363,6 +365,7 @@ impl Default for AgentsSidebarConfig {
+             ],
+             rows_by_agent: BTreeMap::new(),
+             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
++            wrap_rows: false,
+         }
+     }
+ }
+diff --git a/docs/sidebar.md b/docs/sidebar.md
+index 33fa5e0..a6ffbe5 100644
+--- a/docs/sidebar.md
++++ b/docs/sidebar.md
+@@ -71,6 +71,28 @@ agent row `claude-code · 2 shells still running`, the same as writing
+   their name there.
+ - An agent with no message keeps today's text.
+ 
++hc-tui only: `wrap_rows` under `[ui.sidebar.agents]` (default `false`, which
++keeps one line per row as herdr does). When on, a row of `rows` or
++`rows_by_agent` that does not fit the panel continues on a second line under
++its first text token, instead of losing its end:
++
++```toml
++[ui.sidebar.agents]
++wrap_rows = true
++rows = [["state_icon", "pane"], ["agent"]]
++```
++
++A row takes two lines at most, and text left over ends in `…`. Lines break
++between words, or between any two wide characters; widths are counted in
++cells, so a wide character is never cut in half. In a panel too narrow for
++the indent the second line starts at the row's edge. Both lines are the
++agent's row: the focused background, clicks, the context menu and scrolling
++cover them, and `│` tree lines pass through the second one. The helper
++chevron stays on the first line. The panel measures rows without the
++scrollbar's column when one shows. Space headers, group headers and helper
++summaries keep one line, and `compact_sidebar`, the collapsed strip and the
++rail ignore the setting.
++
+ There is one deliberate exception to "no inferred status": **Waiting**, an
+ overlay that stands in for a shown `Idle` — and, for Claude Code, a shown
+ `Working` — never a core word, never a core state change, and no agent's

@@ -1,0 +1,691 @@
+feat(graphics): draw images in floats and popups
+
+Programs in one-shot popups, worker popups and floating panes were told
+that images do not work. Their images now show inside the content area,
+above the images of the panes behind, and are cropped by whatever is
+painted over them. They go away when the popup closes or the float hides.
+
+An open popup also follows changes of the host's colors and cell size.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c295ba8..70a244a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -12,6 +12,7 @@ All notable changes to hc-tui are documented here. The format follows
+ - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
+ - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
+ - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
++- One-shot popups, worker popups and persistent floating panes now draw the inline images of their program, clipped to their content area. The images go away when the popup closes or the float hides. An open popup also follows changes of the host's colors and cell size.
+ 
+ ### Changed
+ 
+diff --git a/README.md b/README.md
+index 1365ddb..84c47b3 100644
+--- a/README.md
++++ b/README.md
+@@ -131,7 +131,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
+   <tr>
+     <td width="50%" valign="top">
+       <h3>Inline Kitty Graphics &amp; Overlay Cropping</h3>
+-      <p>Auto-enabled on Kitty-compatible terminals (Ghostty, kitty) after the startup capability probe (opt out with <code>[terminal] kitty_graphics = false</code>) to display <code>kitten icat</code> and agent-generated pictures right inside local or remote tiled panes.</p>
++      <p>Auto-enabled on Kitty-compatible terminals (Ghostty, kitty) after the startup capability probe (opt out with <code>[terminal] kitty_graphics = false</code>) to display <code>kitten icat</code> and agent-generated pictures right inside local or remote panes, popups and floats.</p>
+       <ul>
+         <li><strong>Seamless overlay cropping &amp; alt-screen replay:</strong> inline images crop cleanly around popups, peeks, floats, menus, dialogs, Quick Preview, toasts, and selections without re-uploading pixels, and survive tab switches in full-screen apps (such as Neovim with <code>snacks.nvim</code>).</li>
+         <li>Automatic zlib upload compression (<code>o=z</code>), SHA-256 content deduplication, and a bounded 64 MiB / 16-image off-screen LRU cache.</li>
+diff --git a/crates/hc-tui/src/app/float.rs b/crates/hc-tui/src/app/float.rs
+index fc1a399..e7b1d59 100644
+--- a/crates/hc-tui/src/app/float.rs
++++ b/crates/hc-tui/src/app/float.rs
+@@ -244,6 +244,9 @@ impl App {
+             role: Role::SizeLease,
+         }));
+         pane.on_view(&self.view);
++        // Nothing draws a hidden float: its images leave the host with the
++        // next frame, and the retained screen must not hold their pixels.
++        pane.set_kitty_graphics(false);
+         self.size_leases.insert(popup.terminal.clone(), pane);
+         self.floats.insert(
+             key,
+@@ -274,6 +277,7 @@ impl App {
+             .size_leases
+             .remove(&entry.terminal)
+             .unwrap_or_else(|| self.new_pane());
++        pane.set_kitty_graphics(self.host_graphics_enabled());
+         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
+             popup_fit(&mut pane, geometry);
+         }
+@@ -308,7 +312,7 @@ impl App {
+         created_ms: u64,
+     ) {
+         let (width, height) = self.float_size(&key.command, width, height);
+-        let mut pane = self.new_pane();
++        let mut pane = self.new_image_pane();
+         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
+             popup_fit(&mut pane, geometry);
+         }
+diff --git a/crates/hc-tui/src/app/float_graphics_tests.rs b/crates/hc-tui/src/app/float_graphics_tests.rs
+new file mode 100644
+index 0000000..0d73564
+--- /dev/null
++++ b/crates/hc-tui/src/app/float_graphics_tests.rs
+@@ -0,0 +1,174 @@
++//! Images the program in a popup or persistent float draws: placed inside its
++//! content area above the panes, cropped by what is painted over it, and gone
++//! from the host when it hides.
++
++use super::graphics::{PIXELS_B64, apc, frame, term};
++use super::kitty_occlusion::placed_cells;
++use super::shift_bypass::routing_app_with;
++use super::*;
++use crate::app::{float, pane, popup};
++use crate::selection::Selection;
++
++/// 2x2 transparent pixels: another picture than `PIXELS_B64`.
++const OTHER_PIXELS_B64: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
++
++/// A VT whose program drew `pixels` over `cols`x`rows` cells at its corner.
++fn image_vt(pixels: &str, cols: u16, rows: u16) -> hc_vt::Vt {
++    let mut vt = hc_vt::Vt::new(80, 24, 1 << 16);
++    vt.enable_kitty_graphics().unwrap();
++    vt.set_cell_px(10, 20);
++    let control = format!("a=T,f=32,s=2,v=2,i=7,c={cols},r={rows},q=2");
++    vt.feed(&apc(&control, pixels));
++    vt
++}
++
++fn app_over(pane_vt: &dyn Fn() -> hc_vt::Vt) -> App {
++    let (mut app, _) = routing_app_with(&["t1"], pane_vt, |shell| shell.kitty_graphics = true);
++    app.host_kitty_graphics = Some(true);
++    app
++}
++
++fn text_vt() -> hc_vt::Vt {
++    hc_vt::Vt::new(80, 24, 0)
++}
++
++/// Shows `vt` as terminal `t9` in a half-size float or one-shot popup.
++fn open(app: &mut App, persistent: bool, vt: hc_vt::Vt) {
++    let mut pane = app.new_image_pane();
++    pane.want(Some(pane::Spec {
++        terminal: "t9".into(),
++        role: pane::Role::Active,
++    }));
++    pane.install_vt(vt);
++    let key = persistent.then(|| float::FloatKey {
++        owner: app.focused_owner_key().expect("a focused tab"),
++        command: "alt+f".into(),
++    });
++    let owner_tab = app.projection.snapshot.focused_tab_id.clone();
++    app.popup = Some(popup::PopupState {
++        pane,
++        terminal: "t9".into(),
++        width: None,
++        height: None,
++        owner_tab: owner_tab.filter(|_| !persistent),
++        persistent,
++        key,
++        created_ms: 9,
++        seen: false,
++        worker: None,
++    });
++}
++
++/// The start of the command that places host image `id` over `cols`x`rows`
++/// cells at the popup's top-left content cell.
++fn placed_at_content(app: &App, id: u32, cols: u16, rows: u16) -> String {
++    let content = app.hit_map.popup.as_ref().unwrap().inner_rect;
++    format!(
++        "\x1b[{};{}H\x1b_Ga=p,i={id},p=1,c={cols},r={rows},",
++        content.y + 1,
++        content.x + 1
++    )
++}
++
++#[tokio::test]
++async fn a_popup_and_a_float_show_their_programs_image_until_they_close() {
++    for persistent in [false, true] {
++        let mut app = app_over(&text_vt);
++        let mut term = term();
++        open(&mut app, persistent, image_vt(PIXELS_B64, 4, 2));
++        let out = frame(&mut app, &mut term);
++        assert!(out.contains("a=t,t=d,f=32,s=2,v=2,i=10000,"), "{out:?}");
++        assert!(
++            out.contains(&placed_at_content(&app, 10_000, 4, 2)),
++            "persistent {persistent}: {out:?}"
++        );
++        assert_eq!(frame(&mut app, &mut term), "", "nothing changed");
++
++        app.popup = None;
++        assert_eq!(
++            frame(&mut app, &mut term),
++            "\x1b_Ga=d,d=i,i=10000,p=1,q=2;\x1b\\"
++        );
++    }
++}
++
++#[tokio::test]
++async fn a_float_image_is_clipped_to_the_floats_content_area() {
++    let mut app = app_over(&text_vt);
++    let mut term = term();
++    // The image is larger both ways than the half-size float.
++    open(&mut app, true, image_vt(PIXELS_B64, 70, 20));
++    let out = frame(&mut app, &mut term);
++    let content = app.hit_map.popup.as_ref().unwrap().inner_rect;
++    assert!(content.width < 70 && content.height < 20);
++    assert!(
++        out.contains(&placed_at_content(
++            &app,
++            10_000,
++            content.width,
++            content.height
++        )),
++        "{out:?}"
++    );
++    assert_eq!(out.matches("a=p,").count(), 1, "{out:?}");
++}
++
++#[tokio::test]
++async fn a_float_image_shows_over_the_pane_image_it_crops() {
++    let mut app = app_over(&|| image_vt(OTHER_PIXELS_B64, 70, 20));
++    let mut term = term();
++    let alone = frame(&mut app, &mut term);
++    assert!(alone.contains("a=p,i=10000,"), "{alone:?}");
++
++    open(&mut app, true, image_vt(PIXELS_B64, 4, 2));
++    let out = frame(&mut app, &mut term);
++    assert!(
++        out.contains(&placed_at_content(&app, 10_001, 4, 2)),
++        "the float's image is whole: {out:?}"
++    );
++    assert!(
++        out.matches("a=p,i=10000,").count() > 1,
++        "the pane's image splits around the float: {out:?}"
++    );
++    assert!(placed_cells(&out) - 4 * 2 < placed_cells(&alone), "{out:?}");
++}
++
++#[tokio::test]
++async fn a_selection_in_a_float_crops_its_image() {
++    let mut app = app_over(&text_vt);
++    let mut term = term();
++    open(&mut app, true, image_vt(PIXELS_B64, 8, 2));
++    assert_eq!(placed_cells(&frame(&mut app, &mut term)), 16);
++
++    // Three selected cells on the image's first row.
++    app.selection = Some(Selection::absolute_range("t9".into(), (0, 2), (0, 4)));
++    let out = frame(&mut app, &mut term);
++    assert!(!out.contains("a=t,"), "no second upload: {out:?}");
++    assert_eq!(placed_cells(&out), 13, "{out:?}");
++}
++
++#[tokio::test]
++async fn hiding_a_float_deletes_its_image_and_showing_it_again_allows_new_ones() {
++    let mut app = app_over(&text_vt);
++    let mut term = term();
++    open(&mut app, true, image_vt(PIXELS_B64, 4, 2));
++    frame(&mut app, &mut term);
++
++    app.demote_float(true);
++    // The parked size lease keeps no pixels.
++    let lease = &app.size_leases["t9"];
++    assert!(!lease.kitty_graphics_enabled());
++    assert!(
++        lease
++            .vt_ref()
++            .is_none_or(|vt| vt.kitty_image_info(7).is_none())
++    );
++    assert_eq!(
++        frame(&mut app, &mut term),
++        "\x1b_Ga=d,d=i,i=10000,p=1,q=2;\x1b\\"
++    );
++
++    app.sync_float_focus();
++    let shown = app.popup.as_ref().expect("the float is back");
++    assert!(shown.pane.kitty_graphics_enabled());
++}
+diff --git a/crates/hc-tui/src/app/host.rs b/crates/hc-tui/src/app/host.rs
+index e0c8c07..892cfa1 100644
+--- a/crates/hc-tui/src/app/host.rs
++++ b/crates/hc-tui/src/app/host.rs
+@@ -47,6 +47,7 @@ impl App {
+             .observers
+             .values_mut()
+             .chain(self.size_leases.values_mut())
++            .chain(self.popup.as_mut().map(|popup| &mut popup.pane))
+         {
+             pane.set_host_facts(facts.clone());
+         }
+diff --git a/crates/hc-tui/src/app/image_budget.rs b/crates/hc-tui/src/app/image_budget.rs
+index b9d9485..4656e43 100644
+--- a/crates/hc-tui/src/app/image_budget.rs
++++ b/crates/hc-tui/src/app/image_budget.rs
+@@ -14,7 +14,8 @@ impl App {
+     /// scrollback pages, so this runs when a pane is hidden or a hidden pane's
+     /// images changed, never per frame or per output byte.
+     ///
+-    /// Only cached observers count: floats and size leases never store any.
++    /// Only cached observers count: a hidden float gives up its images when
++    /// it is parked, and a size lease never stores any.
+     pub(super) fn trim_hidden_images(&mut self) {
+         let mut hidden: Vec<_> = self
+             .observers
+diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
+index 72880d4..9df6b3c 100644
+--- a/crates/hc-tui/src/app/init.rs
++++ b/crates/hc-tui/src/app/init.rs
+@@ -336,8 +336,8 @@ impl App {
+     /// pane the app owns — focused, cached observer, popup, peek, float,
+     /// size lease — is born here so no site can forget them.
+     ///
+-    /// Inline images are off: popups, floats and size leases never draw
+-    /// them, so their programs must not be told images work.
++    /// Inline images are off: peeks and size leases never draw them, so
++    /// their programs must not be told images work.
+     pub(crate) fn new_pane(&self) -> pane::Pane {
+         let mut pane = pane::Pane::new(self.pane_tx.clone(), self.open_attach.clone());
+         pane.set_host_facts(self.host_facts.clone());
+@@ -346,10 +346,10 @@ impl App {
+         pane
+     }
+ 
+-    /// A pane that sits in the tiled layout, where inline images are drawn:
+-    /// it advertises image support only when the app would also emit it —
+-    /// the setting and a positive host probe.
+-    pub(crate) fn new_tiled_pane(&self) -> pane::Pane {
++    /// A pane whose inline images are drawn — tiled, or shown in a popup or
++    /// float: it advertises image support only when the app would also emit
++    /// it — the setting and a positive host probe.
++    pub(crate) fn new_image_pane(&self) -> pane::Pane {
+         let mut pane = self.new_pane();
+         pane.set_kitty_graphics(self.host_graphics_enabled());
+         pane
+diff --git a/crates/hc-tui/src/app/kitty_occlusion_tests.rs b/crates/hc-tui/src/app/kitty_occlusion_tests.rs
+index 339f0d8..37e9caf 100644
+--- a/crates/hc-tui/src/app/kitty_occlusion_tests.rs
++++ b/crates/hc-tui/src/app/kitty_occlusion_tests.rs
+@@ -60,7 +60,7 @@ fn param(chunk: &str, key: &str) -> Option<u32> {
+ }
+ 
+ /// Cells the frame's placements cover, summed over every `a=p` command.
+-fn placed_cells(out: &str) -> u32 {
++pub(super) fn placed_cells(out: &str) -> u32 {
+     out.split("\x1b_G")
+         .filter(|chunk| chunk.starts_with("a=p,"))
+         .map(|chunk| param(chunk, "c=").unwrap_or(1) * param(chunk, "r=").unwrap_or(1))
+diff --git a/crates/hc-tui/src/app/mod_tests/reload.rs b/crates/hc-tui/src/app/mod_tests/reload.rs
+index 3f2ef93..bc04f9c 100644
+--- a/crates/hc-tui/src/app/mod_tests/reload.rs
++++ b/crates/hc-tui/src/app/mod_tests/reload.rs
+@@ -129,7 +129,7 @@ fn probe_positive(app: &mut App) {
+ async fn reload_turns_images_on_and_off_for_the_open_panes() {
+     let mut app = app();
+     probe_positive(&mut app);
+-    app.observers.insert("o1".into(), app.new_tiled_pane());
++    app.observers.insert("o1".into(), app.new_image_pane());
+     let _root = config(&mut app, "[terminal]\nkitty_graphics = true\n");
+     reload(&mut app);
+     assert_eq!(images_on(&app), (true, true));
+@@ -167,17 +167,17 @@ async fn turning_images_on_after_an_unsupported_probe_shows_the_notice_once() {
+ }
+ 
+ #[tokio::test]
+-async fn only_panes_in_the_layout_tell_programs_images_work() {
+-    // Popups, floats and size leases never draw images, so the panes
+-    // `new_pane` builds must answer as a terminal without image support.
++async fn only_panes_that_draw_images_tell_programs_images_work() {
++    // Peeks and size leases never draw images, so the panes `new_pane`
++    // builds must answer as a terminal without image support.
+     let mut app = app();
+     app.shell.kitty_graphics = true;
+     assert!(!app.new_pane().kitty_graphics_enabled());
+-    // Even a tiled pane answers no image support while the probe is
++    // Even a tiled pane or popup answers no image support while the probe is
+     // unresolved or negative: emission and advertising are one gate.
+-    assert!(!app.new_tiled_pane().kitty_graphics_enabled());
++    assert!(!app.new_image_pane().kitty_graphics_enabled());
+     probe_positive(&mut app);
+-    assert!(app.new_tiled_pane().kitty_graphics_enabled());
++    assert!(app.new_image_pane().kitty_graphics_enabled());
+ }
+ 
+ #[tokio::test]
+diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
+index 23f1b61..88722fa 100644
+--- a/crates/hc-tui/src/app/multipane.rs
++++ b/crates/hc-tui/src/app/multipane.rs
+@@ -164,7 +164,7 @@ impl App {
+                 continue;
+             }
+             if !self.observers.contains_key(&id) {
+-                let mut pane = self.new_tiled_pane();
++                let mut pane = self.new_image_pane();
+                 pane.want(Some(Spec {
+                     terminal: id.clone(),
+                     role: Role::Observe,
+diff --git a/crates/hc-tui/src/app/pane_mouse_tests.rs b/crates/hc-tui/src/app/pane_mouse_tests.rs
+index c2c101b..c9e3116 100644
+--- a/crates/hc-tui/src/app/pane_mouse_tests.rs
++++ b/crates/hc-tui/src/app/pane_mouse_tests.rs
+@@ -119,3 +119,6 @@ mod graphics;
+ 
+ #[path = "kitty_occlusion_tests.rs"]
+ mod kitty_occlusion;
++
++#[path = "float_graphics_tests.rs"]
++mod float_graphics;
+diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
+index 35a3efd..edebb0c 100644
+--- a/crates/hc-tui/src/app/popup.rs
++++ b/crates/hc-tui/src/app/popup.rs
+@@ -284,7 +284,7 @@ impl App {
+             }
+             return;
+         }
+-        let mut pane = self.new_pane();
++        let mut pane = self.new_image_pane();
+         let area = self.popup_geometry_area(false);
+         if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
+             popup_fit(&mut pane, geometry);
+@@ -855,14 +855,15 @@ impl App {
+                 dim_backdrop(buf, &self.shell.palette, backdrop, None);
+             }
+         }
+-        // Popup terminals never draw images, so the frame is a plain
+-        // cover — no content scope (`cover_popup_start`) applies.
+-        crate::chrome::popup_frame::cover_popup(
++        // Starts the popup's content scope: its own images show inside the
++        // frame that crops the panes' images behind it.
++        crate::chrome::popup_frame::cover_popup_start(
+             occlusion,
+             geometry.outer,
+             geometry_area,
+             &self.shell,
+         );
++        let show_images = self.host_graphics_enabled();
+         let border_fg = self.float_border_color(persistent);
+         let frame_geom = PopupGeometry {
+             outer: geometry.outer,
+@@ -923,6 +924,14 @@ impl App {
+         }
+         let popup_terminal = popup.terminal.clone();
+         let scroll = popup.pane.vt_ref().and_then(vt_scroll_metrics);
++        if show_images && let Some(vt) = popup.pane.vt_ref() {
++            crate::kitty_graphics::collect_popup(
++                &mut self.graphics_frame,
++                &popup_terminal,
++                surface,
++                vt,
++            );
++        }
+         self.hit_map.popup = Some(crate::chrome::render::PaneHit {
+             rect: geometry.outer,
+             inner_rect: if persistent { surface } else { inner },
+@@ -931,6 +940,15 @@ impl App {
+             pane_id: popup_terminal.clone(),
+         });
+         if persistent {
++            if let Some(selection) = self
++                .selection
++                .as_ref()
++                .filter(|selection| selection.pane_id == popup_terminal)
++            {
++                for rect in selection.visible_rects(surface, scroll) {
++                    occlusion.cover(rect);
++                }
++            }
+             crate::chrome::selection_highlight::render_selection_highlight(
+                 self.selection.as_ref(),
+                 buf,
+@@ -941,7 +959,7 @@ impl App {
+                 &self.host_facts.theme,
+             );
+         } else {
+-            self.render_popup_selection(buf, inner);
++            self.render_popup_selection(buf, inner, occlusion);
+         }
+         self.draw_worker_titlebar(buf, geometry.frame);
+         // The returned wish is surface-relative; shift into frame cells.
+diff --git a/crates/hc-tui/src/app/popup_selection.rs b/crates/hc-tui/src/app/popup_selection.rs
+index bf252bc..3c0db15 100644
+--- a/crates/hc-tui/src/app/popup_selection.rs
++++ b/crates/hc-tui/src/app/popup_selection.rs
+@@ -375,11 +375,12 @@ impl App {
+ 
+     /// The reference's `render_popup_selection`: paint the selection
+     /// highlight style over the clipped cells inside the popup's inner
+-    /// rect.
++    /// rect, and crop the popup's images around them.
+     pub(super) fn render_popup_selection(
+         &mut self,
+         buf: &mut ratatui::buffer::Buffer,
+         inner: Rect,
++        occlusion: &mut crate::kitty_graphics::Occlusion,
+     ) {
+         let Some(selection) = self
+             .popup_selection
+@@ -404,6 +405,9 @@ impl App {
+             &self.shell.palette,
+             &self.host_facts.theme,
+         );
++        for rect in clipped.visible_rects(inner, None) {
++            occlusion.cover(rect);
++        }
+         for y in 0..inner.height {
+             for x in 0..inner.width {
+                 if clipped.contains(y, x, None) {
+diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
+index dbf71a4..ec43ffa 100644
+--- a/crates/hc-tui/src/app/reload.rs
++++ b/crates/hc-tui/src/app/reload.rs
+@@ -139,16 +139,20 @@ impl App {
+     }
+ 
+     /// Hands the effective image gate — `terminal.kitty_graphics` AND a
+-    /// positive host probe — to every pane that is drawn in the layout, so
+-    /// attaches to come and panes already open answer image queries exactly
+-    /// as the app draws: a program only ever sees image support the host can
+-    /// really render. `set_kitty_graphics` is idempotent, so this doubles as
+-    /// the probe-resolution re-evaluation for existing panes.
++    /// positive host probe — to every pane that draws images, tiled or in the
++    /// open popup, so attaches to come and panes already open answer image
++    /// queries exactly as the app draws: a program only ever sees image
++    /// support the host can really render. `set_kitty_graphics` is
++    /// idempotent, so this doubles as the probe-resolution re-evaluation for
++    /// existing panes.
+     pub(super) fn apply_kitty_graphics(&mut self) {
+         let enabled = self.host_graphics_enabled();
+         self.pane.set_kitty_graphics(enabled);
+         for observer in self.observers.values_mut() {
+             observer.set_kitty_graphics(enabled);
+         }
++        if let Some(popup) = self.popup.as_mut() {
++            popup.pane.set_kitty_graphics(enabled);
++        }
+     }
+ }
+diff --git a/crates/hc-tui/src/app/routing.rs b/crates/hc-tui/src/app/routing.rs
+index 29f8de1..90c31b6 100644
+--- a/crates/hc-tui/src/app/routing.rs
++++ b/crates/hc-tui/src/app/routing.rs
+@@ -88,7 +88,7 @@ impl App {
+                     || self.observer_mru.contains(&old_target))
+                 && let Some(retained) = self.pane.take_retained()
+             {
+-                let mut observer = self.new_tiled_pane();
++                let mut observer = self.new_image_pane();
+                 observer.want_retained(
+                     Some(Spec {
+                         terminal: old_target.clone(),
+diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
+index 38aa724..0f5a4cd 100644
+--- a/crates/hc-tui/src/app/shared_focus_tests.rs
++++ b/crates/hc-tui/src/app/shared_focus_tests.rs
+@@ -252,7 +252,7 @@ async fn per_client_focus_bootstraps_once_passively_then_ignores_remote_focus()
+ 
+     // External `hc-tui-focus` requests still focus locally, and keep warm VT
+     // reuse (`history: 0`) while opening unowned `t2` passively.
+-    let mut obs = app.new_tiled_pane();
++    let mut obs = app.new_image_pane();
+     obs.want(Some(Spec {
+         terminal: "t2".into(),
+         role: Role::Observe,
+diff --git a/crates/hc-tui/src/app/worker_popup.rs b/crates/hc-tui/src/app/worker_popup.rs
+index 428d40c..82648fa 100644
+--- a/crates/hc-tui/src/app/worker_popup.rs
++++ b/crates/hc-tui/src/app/worker_popup.rs
+@@ -150,7 +150,7 @@ impl App {
+         // A prefix armed in the pane underneath is not the worker's: its
+         // first key must not be taken as that chord's second key.
+         self.prefix.reset();
+-        let mut pane = self.new_pane();
++        let mut pane = self.new_image_pane();
+         pane.want(Some(Spec {
+             terminal: terminal.clone(),
+             role: Role::Active,
+diff --git a/crates/hc-tui/src/chrome/popup_frame.rs b/crates/hc-tui/src/chrome/popup_frame.rs
+index d3c5f7e..a896326 100644
+--- a/crates/hc-tui/src/chrome/popup_frame.rs
++++ b/crates/hc-tui/src/chrome/popup_frame.rs
+@@ -145,8 +145,8 @@ pub(crate) fn cover_popup(
+ }
+ 
+ /// Covers a popup and its shadow, then starts its content scope so a
+-/// placement drawn by the popup itself — the file preview's image is the
+-/// only one — ignores the regions painted before it.
++/// placement drawn by the popup itself — a popup terminal's images or the
++/// file preview's — ignores the regions painted before it.
+ pub(crate) fn cover_popup_start(
+     occlusion: &mut crate::kitty_graphics::Occlusion,
+     outer: Rect,
+diff --git a/crates/hc-tui/src/kitty_graphics/mod.rs b/crates/hc-tui/src/kitty_graphics/mod.rs
+index 78f9ee1..09af2f6 100644
+--- a/crates/hc-tui/src/kitty_graphics/mod.rs
++++ b/crates/hc-tui/src/kitty_graphics/mod.rs
+@@ -7,7 +7,8 @@
+ //! uploads with zlib (`o=z`).
+ //!
+ //! The host terminal draws the pixels. Placements are clipped to their
+-//! pane and cropped around every overlay composited above it.
++//! pane and cropped around every overlay composited above it. A popup or
++//! floating terminal draws its images inside its content area the same way.
+ 
+ mod clip;
+ mod encode;
+@@ -43,7 +44,8 @@ pub(crate) struct Wanted {
+     /// an id. This numbers the placements that share one, from 0.
+     pub duplicate: u32,
+     /// True for a placement drawn by an overlay itself (the file preview
+-    /// image), which earlier occlusion regions do not cover.
++    /// image, a popup terminal's images), which earlier occlusion regions do
++    /// not cover.
+     pub overlay_content: bool,
+ }
+ 
+@@ -94,6 +96,17 @@ pub(crate) fn collect(out: &mut Vec<Wanted>, pane: &str, area: Rect, vt: &hc_vt:
+     }
+ }
+ 
++/// [`collect`] for the terminal inside a popup or float. The regions painted
++/// before the popup's content, its own frame included, do not crop these
++/// placements; what is painted over the popup does.
++pub(crate) fn collect_popup(out: &mut Vec<Wanted>, pane: &str, area: Rect, vt: &hc_vt::Vt) {
++    let first = out.len();
++    collect(out, pane, area, vt);
++    for wanted in &mut out[first..] {
++        wanted.overlay_content = true;
++    }
++}
++
+ /// For each placement, its number among the placements with the same image
+ /// and placement id. The VT does not say which is which, so they are
+ /// numbered by geometry: a placement keeps its number until it moves.
+diff --git a/crates/hc-tui/src/kitty_graphics/occlusion.rs b/crates/hc-tui/src/kitty_graphics/occlusion.rs
+index 7b7ce42..41ee375 100644
+--- a/crates/hc-tui/src/kitty_graphics/occlusion.rs
++++ b/crates/hc-tui/src/kitty_graphics/occlusion.rs
+@@ -15,9 +15,9 @@ pub(super) const MAX_EXTRA_CROP_PIECES: usize = 32;
+ #[derive(Debug, Default)]
+ pub(crate) struct Occlusion {
+     regions: Vec<Rect>,
+-    /// First region of the topmost popup/overlay content (for example the
+-    /// file preview modal); placements that belong to that content ignore
+-    /// the regions before it.
++    /// First region of the topmost popup/overlay content (a popup terminal
++    /// or the file preview modal); placements that belong to that content
++    /// ignore the regions before it.
+     popup_start: usize,
+ }
+ 
+diff --git a/docs/requirements.md b/docs/requirements.md
+index 5700cab..feccecb 100644
+--- a/docs/requirements.md
++++ b/docs/requirements.md
+@@ -189,7 +189,6 @@ Unofficial. Not affiliated with or endorsed by the Herdr project.
+ ## Out of scope for v1
+ - herdr mods and plugins, and the file panel.
+ - Writing the herdr-app document.
+-- Inline images (kitty graphics) beyond the first version, which needs a host terminal that supports them: images behind
+-  popups and floating panes, Unicode-placeholder images, and hosts without shared-file
+-  transport. See [runtime](runtime.md#inline-images-kitty-graphics).
++- Inline images (kitty graphics) beyond the first version, which needs a host terminal that supports them:
++  Unicode-placeholder images, and hosts without shared-file transport. See [runtime](runtime.md#inline-images-kitty-graphics).
+ - Windows.
+diff --git a/docs/runtime.md b/docs/runtime.md
+index 8da5718..7bf5207 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -208,8 +208,8 @@ How it works:
+ 
+ - The pane's VT (libghostty-vt) parses and stores the images. With the setting off, the VT stores none and answers
+   an image query as a terminal without image support, so programs fall back to text.
+-- Each frame, hc-tui reads the visible placements of every pane in the tiled layout, crops them to the pane's content area and
+-  sends the host terminal the commands for what changed: an upload once per unique image (using `o=z` zlib compression
++- Each frame, hc-tui reads the visible placements of every pane in the tiled layout and of the open popup or floating
++  pane, crops them to that terminal's content area and sends the host terminal the commands for what changed: an upload once per unique image (using `o=z` zlib compression
+   when it shrinks payloads of 16 KiB or more), a placement when it moves or changes, and a placement delete when it
+   scrolls out. Up to 16 off-screen images (64 MiB of decoded pixels) stay cached on the host so scrolling an image out
+   and back reuses its upload without retransmitting pixels; identical re-uploads are deduplicated by a 256-bit pixel
+@@ -232,8 +232,11 @@ How it works:
+ - `reload-config` applies the setting to the panes in the layout at once, including their existing VTs. Turning it off
+   frees their images; turning it on affects pictures drawn from then on. An invalid `[terminal]` or `[experimental]`
+   section keeps the running value.
+-- Popups, floating panes, peeks and size leases never draw images, so their programs get the answer of a terminal
+-  without image support whatever the setting says.
++- One-shot popups, worker popups and persistent floating panes draw their program's images inside their frame, above
++  the panes. The images leave the host screen when the popup closes or the float hides. A hidden float keeps no pixels,
++  and the core has none to replay, so a picture shows again only after the program draws it again.
++- Peeks and size leases never draw images, so their programs get the answer of a terminal without image support
++  whatever the setting says.
+ - A warm attach (switching back to a split whose VT stayed live) and the repaint an observer gets after a resize keep
+   the images the program still shows, shown or only uploaded: hc-tui rewrites the core's screen replay so it erases
+   without deleting them. A VT already on the alternate screen does not enter it again, which keeps mode 1049 set.
+@@ -251,17 +254,15 @@ How it works:
+   every piece is placed separately with a matching source crop. When cropping one frame would add more than 32 extra
+   pieces, every image the overlays touch is hidden whole for that frame instead, so the host encoder stays cheap;
+   an image no overlay touches is never affected. Cropping and restoring reuse the upload — pixels are never
+-  retransmitted for an occlusion change alone. The file preview's own image is not cropped by its own modal, but
+-  overlays painted above the modal crop it like any other image.
++  retransmitted for an occlusion change alone. An image inside a popup, a floating pane or the file preview is not
++  cropped by its own frame, but overlays painted above that frame crop it like any other image.
+ 
+ Limits of this first version:
+ 
+ - **Direct uploads only.** A program that asks the terminal to read a file or shared memory (`t=f`, `t=t`, `t=s`)
+   gets an error reply. The client never reads a file a pane program names. Panes of a remote machine show images the
+   same way: the picture travels in the pane's output stream and your own terminal draws it.
+-- **No images inside popups.** A program running in a popup, peek or floating pane terminal never shows images at all:
+-  hc-tui composes popup terminals as cells only and collects placements only from the tiled panes. herdr 0.9.5 renders
+-  them through its `SurfaceGraphicsTarget::Popup` overlay channel; that is not implemented here.
++- **No images inside peeks.** A peek composes its terminal as cells only.
+ - **No Unicode placeholders.** A placement made of placeholder cells stays blank.
+ - **No history for a late viewer.** The core keeps no pixels, so a client that attaches later does not see images
+   drawn earlier, and each client shows only what it was attached for. With several viewers every one answers and
+@@ -272,7 +273,7 @@ Limits of this first version:
+   is used only for images a program has sent. All hidden panes (other tabs, panes a zoomed one covers) together keep at
+   most 1 GiB: past it, the pane hidden longest loses all its images, then the next, until the rest fits. Its text stays,
+   and it stores images again as soon as the program draws. hc-tui checks this when a pane is hidden and when a hidden
+-  pane's images change. Panes on screen are never touched.
++  pane's images change. Panes on screen are never touched, and a hidden float keeps no images at all.
+ 
+   The worst case therefore depends on the panes on screen, not on how many are cached:
+ 

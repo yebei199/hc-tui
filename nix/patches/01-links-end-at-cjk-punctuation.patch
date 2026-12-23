@@ -1,0 +1,256 @@
+fix(links): end URLs and file paths at CJK punctuation
+
+Ctrl+Click on `https://example.com/x。后面` opened a URL with the Chinese
+text attached, because a bare URL ran on until whitespace and CJK prose
+puts none there. A plain-text URL now ends at CJK and Hangul text, general
+punctuation and fullwidth forms.
+
+Plain-text file paths may contain CJK letters, so there only quotes,
+brackets, stops, dashes and ellipses end the path.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9c884fa..357b61e 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ## Unreleased
+ 
++### Fixed
++
++- A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
++
+ ## 0.1.53 — 2026-12-23
+ 
+ ### Changed
+diff --git a/crates/hc-tui/src/file_links.rs b/crates/hc-tui/src/file_links.rs
+index 27ae28d..5693bee 100644
+--- a/crates/hc-tui/src/file_links.rs
++++ b/crates/hc-tui/src/file_links.rs
+@@ -324,34 +324,24 @@ fn parse_positive_u32(s: &str) -> Option<u32> {
+     s.parse::<u32>().ok().filter(|&n| n >= 1)
+ }
+ 
++/// A path may contain CJK letters, so only punctuation ends it: stops, quotes,
++/// brackets, the em dash and the ellipsis. Marks that join words inside a
++/// name (middle dot, wave dash, fullwidth hyphen and underscore) do not.
+ fn is_token_delimiter(ch: char) -> bool {
+     ch.is_whitespace()
+         || ch.is_control()
+         || matches!(
+             ch,
+-            '<' | '>'
+-                | '"'
+-                | '\''
+-                | '`'
+-                | ','
+-                | ';'
+-                | '\u{ff08}'
+-                | '\u{ff09}'
+-                | '\u{3010}'
+-                | '\u{3011}'
+-                | '\u{300c}'
+-                | '\u{300d}'
+-                | '\u{300e}'
+-                | '\u{300f}'
+-                | '\u{300a}'
+-                | '\u{300b}'
+-                | '\u{ff0c}'
+-                | '\u{3002}'
+-                | '\u{3001}'
+-                | '\u{ff1b}'
+-                | '\u{ff1a}'
+-                | '\u{ff01}'
+-                | '\u{ff1f}'
++            '<' | '>' | '"' | '\'' | '`' | ',' | ';'
++                // Em dash, horizontal bar, curly quotes, ellipsis.
++                | '\u{2014}' | '\u{2015}' | '\u{2018}'..='\u{201f}' | '\u{2025}' | '\u{2026}'
++                // CJK comma, full stop, ditto mark; CJK brackets and quotes.
++                | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}'
++                | '\u{3014}'..='\u{301b}' | '\u{301d}'..='\u{301f}'
++                // Fullwidth ! " ' ( ) , . : ; ? [ ] { }, then halfwidth CJK forms.
++                | '\u{ff01}' | '\u{ff02}' | '\u{ff07}'..='\u{ff09}' | '\u{ff0c}' | '\u{ff0e}'
++                | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}' | '\u{ff3b}' | '\u{ff3d}'
++                | '\u{ff5b}' | '\u{ff5d}' | '\u{ff5f}'..='\u{ff64}'
+         )
+ }
+ 
+diff --git a/crates/hc-tui/src/file_links_tests.rs b/crates/hc-tui/src/file_links_tests.rs
+index 973c6d5..245678d 100644
+--- a/crates/hc-tui/src/file_links_tests.rs
++++ b/crates/hc-tui/src/file_links_tests.rs
+@@ -153,6 +153,40 @@ fn plain_text_file_paths_extract_ranges_columns_and_ignore_non_paths() {
+     }
+ }
+ 
++#[test]
++fn cjk_punctuation_ends_a_path_and_cjk_letters_stay_in_it() {
++    for (class, text) in [
++        ("curly quotes", "\u{201c}src/main.rs:12\u{201d}"),
++        ("single quotes", "\u{2018}src/main.rs:12\u{2019}"),
++        (
++            "em dash",
++            "src/main.rs:12\u{2014}\u{2014}\u{4e0b}\u{4e00}\u{53e5}",
++        ),
++        ("ellipsis", "src/main.rs:12\u{2026}\u{2026}"),
++        ("full stop", "src/main.rs:12\u{3002}\u{540e}\u{9762}"),
++        ("angle brackets", "\u{3008}src/main.rs:12\u{3009}"),
++        ("tortoise shell brackets", "\u{3014}src/main.rs:12\u{3015}"),
++        (
++            "fullwidth square brackets",
++            "\u{ff3b}src/main.rs:12\u{ff3d}",
++        ),
++    ] {
++        let link = file_link_at_byte(text, text.find("main").unwrap());
++        assert_eq!(
++            link.map(|link| (link.path, link.line)),
++            Some(("src/main.rs".into(), Some(12))),
++            "{class}"
++        );
++    }
++
++    // Han letters, a middle dot, a wave dash and a fullwidth underscore are
++    // ordinary characters of a file name.
++    let name = "docs/\u{4e2d}\u{6587}\u{b7}\u{7b2c}1\u{ff5e}3\u{7ae0}\u{ff3f}v2.md";
++    let line = format!("\u{89c1}\u{ff1a}{name}\u{3002}");
++    let link = file_link_at_byte(&line, line.find("docs").unwrap());
++    assert_eq!(link.map(|link| link.path).as_deref(), Some(name));
++}
++
+ #[test]
+ fn resolve_pane_link_prefers_osc8_and_handles_wrapped_lines() {
+     let mut vt = hc_vt::Vt::new(24, 6, 1024);
+diff --git a/crates/hc-tui/src/hyperlinks.rs b/crates/hc-tui/src/hyperlinks.rs
+index c4963c4..9dff80a 100644
+--- a/crates/hc-tui/src/hyperlinks.rs
++++ b/crates/hc-tui/src/hyperlinks.rs
+@@ -1,5 +1,5 @@
+ // Derived in part from herdr src/app/actions.rs (`safe_web_url`,
+-// `url_span_at_column`) and src/platform/linux.rs (`open_url`) (Apache-2.0).
++// `url_span_at_column`, `ends_bare_url`) and src/platform/linux.rs (`open_url`) (Apache-2.0).
+ //! Pane hyperlinks: sanitized screen-space OSC 8 map for host rendering
+ //! and safe `http(s)` URL resolution / opening for `Ctrl+Click`.
+ 
+@@ -98,10 +98,7 @@ fn find_scheme_start(haystack: &str) -> Option<usize> {
+ fn scan_url_end(line: &str, start: usize) -> usize {
+     let mut end = start;
+     for (offset, ch) in line[start..].char_indices() {
+-        if ch.is_whitespace()
+-            || ch.is_control()
+-            || matches!(ch, '<' | '>' | '"' | '\'' | '`' | '\\')
+-        {
++        if ends_bare_url(ch) {
+             break;
+         }
+         end = start + offset + ch.len_utf8();
+@@ -109,6 +106,24 @@ fn scan_url_end(line: &str, start: usize) -> usize {
+     trim_trailing_url_punctuation(&line[start..end]) + start
+ }
+ 
++/// Prose written in CJK puts punctuation or words straight after a URL, so a
++/// bare URL also ends at CJK, Hangul, General Punctuation and fullwidth forms.
++fn ends_bare_url(ch: char) -> bool {
++    ch.is_whitespace()
++        || ch.is_control()
++        || matches!(
++            ch,
++            '<' | '>' | '"' | '\'' | '`' | '\\'
++                | '\u{00B7}'
++                | '\u{2000}'..='\u{206F}'
++                | '\u{2E80}'..='\u{9FFF}'
++                | '\u{AC00}'..='\u{D7AF}'
++                | '\u{F900}'..='\u{FAFF}'
++                | '\u{FE30}'..='\u{FE4F}'
++                | '\u{FF00}'..='\u{FFEF}'
++        )
++}
++
+ fn trim_trailing_url_punctuation(candidate: &str) -> usize {
+     let mut trimmed = candidate;
+     while let Some(last) = trimmed.chars().next_back() {
+@@ -318,6 +333,49 @@ mod tests {
+         assert_eq!(url_at_byte(line, line.len() - 1), None);
+     }
+ 
++    #[test]
++    fn a_bare_url_ends_at_cjk_text_and_punctuation() {
++        for (class, text) in [
++            (
++                "CJK full stop",
++                "https://example.com/x\u{3002}\u{540e}\u{9762}",
++            ),
++            (
++                "Han",
++                "\u{6253}\u{5f00}https://example.com/x\u{770b}\u{770b}",
++            ),
++            ("kana", "https://example.com/x\u{3092}\u{958b}\u{304f}"),
++            ("Hangul", "https://example.com/x\u{c744} \u{c5f4}\u{ae30}"),
++            ("fullwidth", "\u{ff08}https://example.com/x\u{ff09}\u{ff0c}"),
++            ("curly quotes", "\u{201c}https://example.com/x\u{201d}"),
++            ("em dash", "https://example.com/x\u{2014}\u{2014}next"),
++            ("ellipsis", "https://example.com/x\u{2026}"),
++            ("middle dot", "https://example.com/x\u{b7}next"),
++            ("compatibility ideograph", "https://example.com/x\u{f900}"),
++            ("compatibility form", "https://example.com/x\u{fe35}"),
++            ("ASCII stop before CJK", "https://example.com/x.\u{540e}"),
++        ] {
++            let start = text.find("https://").unwrap();
++            assert_eq!(
++                url_at_byte(text, start + 10).as_deref(),
++                Some("https://example.com/x"),
++                "{class}"
++            );
++        }
++        // The text behind the URL is not part of the link.
++        let line = "https://example.com/x\u{3002}\u{540e}\u{9762}";
++        assert_eq!(url_at_byte(line, line.find('\u{540e}').unwrap()), None);
++    }
++
++    #[test]
++    fn a_percent_encoded_url_path_stays_whole() {
++        let url = "https://example.com/wiki/%E4%B8%AD%E6%96%87?q=%C2%B7#a-b_c~d";
++        assert_eq!(
++            url_at_byte(&format!("{url}\u{ff0c}\u{89c1}"), 30).as_deref(),
++            Some(url)
++        );
++    }
++
+     #[test]
+     fn screen_hyperlinks_diff_detects_added_removed_and_changed_uris() {
+         let rect = Rect::new(2, 1, 10, 2);
+diff --git a/docs/keys.md b/docs/keys.md
+index 2ca2dc0..e6d323c 100644
+--- a/docs/keys.md
++++ b/docs/keys.md
+@@ -123,11 +123,15 @@ area.
+ cursor (checking OSC 8 links first and falling back to plain text across soft-wrapped lines):
+ 
+ - **`http://` and `https://` URLs** open directly on the client host via `xdg-open` (Linux) or
+-  `open` (macOS).
++  `open` (macOS). A plain-text URL ends at whitespace, at Chinese, Japanese or Korean text and
++  punctuation, and at general punctuation such as curly quotes and dashes, so prose may follow it
++  without a space. A percent-encoded path stays whole.
+ - **File links (hc-tui only)** — OSC 8 `file://` URIs (empty authority or `localhost`),
+   `sandbox:/...` paths, and plain-text paths (`~/...`, `./...`, `../...`, `$PWD/...`,
+   `$HOME/...`, `/...`, or relative paths with `:line`, `:line:col`, `:start-end`, or
+   `#Lstart[-Lend]` suffixes) — open in the built-in read-only **Quick Preview** modal by default.
++  A plain-text path may contain Chinese, Japanese or Korean letters; only their quotes, brackets,
++  stops, dashes and ellipses end it.
+   Non-HTML file links are never passed to `xdg-open` or `open`.
+ 
+ If there is no link under the cursor, the click keeps its normal pane behavior.
+diff --git a/docs/parity.md b/docs/parity.md
+index 6334495..e3c4a69 100644
+--- a/docs/parity.md
++++ b/docs/parity.md
+@@ -594,6 +594,10 @@ Everything else on the compared surfaces still diffs normally.
+   `TERM_PROGRAM` for panes, which `hc` owns. Without host support or with `kitty_graphics = false`, a pane's VT stores
+   no images and answers image queries as unsupported. See [runtime](runtime.md#inline-images-kitty-graphics).
+ 
++- **A plain-text URL ends at CJK text.** herdr 0.9.5 runs a bare URL on until whitespace. hc-tui also ends it at CJK and
++  Hangul characters, General Punctuation, CJK compatibility and fullwidth forms, and the middle dot, because CJK prose
++  follows a URL without a space. See [keys](keys.md).
++
+ - **Mobile placeholder row.** The active-machine banner (herdr
+   `endpoint_notices.rs`) and the "Select a connected machine." placeholder
+   (herdr `composition.rs`) match herdr 0.9.5 on desktop: with no snapshot the

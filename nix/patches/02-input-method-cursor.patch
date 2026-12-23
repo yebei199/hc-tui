@@ -1,0 +1,533 @@
+feat(ime): place the hidden cursor of agents for input methods
+
+An input method opens its candidate window at the host cursor. Agents such
+as Claude Code hide that cursor and draw their own, so the window appeared
+somewhere else. `[experimental] reveal_hidden_cursor_for_cjk_ime`,
+`cjk_ime_agents` and `cjk_ime_cursor_shape` now work as in herdr 0.9.5 and
+keep the host cursor at the focused program's position. Off by default.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 357b61e..1bc4ce4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ## Unreleased
+ 
++### Added
++
++- `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
++
+ ### Fixed
+ 
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
+diff --git a/crates/hc-tui/src/app/cjk_ime.rs b/crates/hc-tui/src/app/cjk_ime.rs
+new file mode 100644
+index 0000000..3ef7f41
+--- /dev/null
++++ b/crates/hc-tui/src/app/cjk_ime.rs
+@@ -0,0 +1,52 @@
++// Derived from herdr src/ui/tab_surface.rs (`tab_surface_cursor`) (Apache-2.0).
++//! Reveals the focused pane's hidden cursor for CJK input methods: the host
++//! terminal opens the candidate window at its own cursor, so an agent that
++//! hides the cursor and paints a caret itself would leave it elsewhere.
++
++use ratatui::layout::Rect;
++
++use super::App;
++use super::draw::CursorWish;
++use crate::chrome::scroll::ScrollMetrics;
++use crate::config::agent::{Agent, parse_agent_label};
++
++impl App {
++    /// `wish` for the focused pane `pane_id` drawn at `content`, made visible
++    /// at the program's cursor position when `[experimental]
++    /// reveal_hidden_cursor_for_cjk_ime` covers the pane. A program without a
++    /// cursor position gets the pane's top-left cell, so the anchor is always
++    /// inside the pane. A pane scrolled into history keeps `wish`.
++    pub(super) fn reveal_cursor_for_cjk_ime(
++        &self,
++        pane_id: &str,
++        content: Rect,
++        scroll: Option<ScrollMetrics>,
++        wish: CursorWish,
++    ) -> CursorWish {
++        let scrolled_back = scroll.is_some_and(|metrics| metrics.offset_from_bottom > 0);
++        let reveal = &self.shell.cjk_ime;
++        if scrolled_back || !reveal.applies_to(|| self.agent_in_pane(pane_id)) {
++            return wish;
++        }
++        let position = wish
++            .anchor
++            .filter(|&(x, y)| x < content.width && y < content.height)
++            .unwrap_or((0, 0));
++        let (shape, blinking) = reveal.cursor_shape.shape();
++        CursorWish {
++            pos: Some(position),
++            anchor: Some(position),
++            shape,
++            blinking,
++        }
++    }
++
++    /// The agent the core reports for `pane_id` (`claude-code`, `codex`, …)
++    /// under herdr's name for it.
++    fn agent_in_pane(&self, pane_id: &str) -> Option<Agent> {
++        self.agent_record_of(pane_id)?
++            .agent
++            .as_deref()
++            .and_then(parse_agent_label)
++    }
++}
+diff --git a/crates/hc-tui/src/app/draw.rs b/crates/hc-tui/src/app/draw.rs
+index aefc11d..5cbc97f 100644
+--- a/crates/hc-tui/src/app/draw.rs
++++ b/crates/hc-tui/src/app/draw.rs
+@@ -327,7 +327,12 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+             }
+         }
+         if info.is_focused {
+-            cursor = wish;
++            // `used_cache`: only a live VT has a cursor to reveal.
++            cursor = if used_cache && !suppressed {
++                app.reveal_cursor_for_cjk_ime(&info.id, content, scroll, wish)
++            } else {
++                wish
++            };
+         }
+         if !info.id.is_empty() {
+             app.hit_map.panes.push(hit);
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index 67800c7..0e4044e 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -13,6 +13,7 @@ mod agent_presentation;
+ mod branch_probe;
+ mod branch_probe_wire;
+ mod branch_probe_worker;
++mod cjk_ime;
+ mod closing;
+ mod context_menu;
+ mod context_menu_workspace;
+diff --git a/crates/hc-tui/src/app/mod_tests/cjk_ime.rs b/crates/hc-tui/src/app/mod_tests/cjk_ime.rs
+new file mode 100644
+index 0000000..a3386a8
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/cjk_ime.rs
+@@ -0,0 +1,118 @@
++//! Where the host cursor goes for an agent that hides its own cursor: the
++//! bytes hc-tui writes are fed to a second terminal, which says where an
++//! input method would open its candidate window.
++
++use super::hyperlinks::FixedAnsi;
++use super::*;
++
++/// The program's cursor inside its pane, zero-based.
++const CARET: (u16, u16) = (6, 2);
++
++const REVEAL_CLAUDE: &str = "reveal_hidden_cursor_for_cjk_ime = true\n\
++                             cjk_ime_agents = ['claude']\ncjk_ime_cursor_shape = 'steady_bar'\n";
++
++/// A program that wrote a prompt, moved to `CARET` and hid the cursor.
++fn hidden_cursor_vt() -> hc_vt::Vt {
++    let mut vt = hc_vt::Vt::new(30, 10, 1 << 16);
++    vt.feed(b"\x1b[?25lprompt\x1b[3;7H");
++    vt
++}
++
++/// One tab split between Claude Code (`t1`) and Codex (`t2`), both hiding
++/// their cursor, with `focused` focused.
++fn split_app(focused: &str, experimental: &str) -> App {
++    let terms = [("t1", "claude-code"), ("t2", "codex")]
++        .map(|(address, program)| {
++            let mut term = crate::sidebar::fixture::agent(address, "idle");
++            term.status.as_mut().unwrap().app = program.into();
++            term.labels.insert("herdr.space".into(), "work".into());
++            term.labels.insert("herdr.tab".into(), "tab".into());
++            term
++        })
++        .to_vec();
++    let mut app = app_with_terms(terms);
++    app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
++    app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
++    app.area = (100, 24);
++    app.shell.draw_host_cursor = false;
++    app.shell.cjk_ime =
++        crate::config::CjkImeReveal::from_config(&toml::from_str(experimental).unwrap());
++    app.focused = Some(focused.into());
++    app.refresh_projection();
++    app.sync_target();
++    app.pane.install_vt(hidden_cursor_vt());
++    app.sync_observers();
++    for observer in app.observers.values_mut() {
++        observer.install_vt(hidden_cursor_vt());
++    }
++    app
++}
++
++/// Draws a frame and returns the cursor the host terminal ends up with.
++fn host_cursor(app: &mut App) -> hc_vt::Cursor {
++    let mut term = Terminal::new(FixedAnsi::new(100, 24)).unwrap();
++    let now = Instant::now();
++    app.sched.mark_dirty(now);
++    app.maybe_draw(&mut term, now).unwrap();
++    let mut host = hc_vt::Vt::new(100, 24, 0);
++    host.feed(&term.backend_mut().take_bytes());
++    host.frame(0).unwrap().cursor
++}
++
++/// `CARET` of pane `id` on the host screen.
++fn caret_of(app: &App, id: &str) -> (u16, u16) {
++    let rect = app
++        .hit_map
++        .panes
++        .iter()
++        .find(|pane| pane.pane_id == id)
++        .expect("the pane is drawn")
++        .inner_rect;
++    (rect.x + CARET.0, rect.y + CARET.1)
++}
++
++#[tokio::test]
++async fn the_focused_listed_agent_gets_a_visible_host_cursor_at_its_caret() {
++    let mut app = split_app("t1", REVEAL_CLAUDE);
++    let cursor = host_cursor(&mut app);
++    assert!(cursor.visible);
++    assert_eq!(cursor.position, Some(caret_of(&app, "t1")));
++    assert_eq!(
++        (cursor.shape, cursor.blinking),
++        (hc_vt::CursorShape::Bar, false)
++    );
++}
++
++#[tokio::test]
++async fn an_agent_not_listed_keeps_its_cursor_hidden() {
++    // Claude Code is on screen too, but the unlisted Codex has the focus.
++    let mut app = split_app("t2", REVEAL_CLAUDE);
++    assert!(!host_cursor(&mut app).visible);
++}
++
++#[tokio::test]
++async fn without_a_list_every_focused_program_is_revealed() {
++    let mut app = split_app("t2", "reveal_hidden_cursor_for_cjk_ime = true\n");
++    let cursor = host_cursor(&mut app);
++    assert!(cursor.visible);
++    assert_eq!(cursor.position, Some(caret_of(&app, "t2")));
++}
++
++#[tokio::test]
++async fn a_hidden_cursor_stays_hidden_by_default() {
++    let mut app = split_app("t1", "");
++    assert!(!host_cursor(&mut app).visible);
++}
++
++#[tokio::test]
++async fn a_pane_scrolled_into_history_or_under_an_overlay_reveals_nothing() {
++    let mut app = split_app("t1", REVEAL_CLAUDE);
++    let vt = app.pane.vt().unwrap();
++    vt.feed(&b"line\r\n".repeat(30));
++    vt.scroll_delta(-5);
++    assert!(!host_cursor(&mut app).visible, "scrolled back");
++
++    let mut app = split_app("t1", REVEAL_CLAUDE);
++    app.help = true;
++    assert!(!host_cursor(&mut app).visible, "under the help overlay");
++}
+diff --git a/crates/hc-tui/src/app/mod_tests/hyperlinks.rs b/crates/hc-tui/src/app/mod_tests/hyperlinks.rs
+index cae8c79..43b3475 100644
+--- a/crates/hc-tui/src/app/mod_tests/hyperlinks.rs
++++ b/crates/hc-tui/src/app/mod_tests/hyperlinks.rs
+@@ -14,20 +14,21 @@ use super::*;
+ use crate::ansi::{AnsiBackend, FrameCursor, HostCursor};
+ use crate::app::input::{MouseButton, MouseEventKind, MouseInput};
+ 
+-struct FixedAnsi {
++/// The real ANSI backend on a screen of fixed size, writing to memory.
++pub(super) struct FixedAnsi {
+     inner: AnsiBackend<Vec<u8>>,
+     size: Size,
+ }
+ 
+ impl FixedAnsi {
+-    fn new(width: u16, height: u16) -> Self {
++    pub(super) fn new(width: u16, height: u16) -> Self {
+         Self {
+             inner: AnsiBackend::new(Vec::new()),
+             size: Size::new(width, height),
+         }
+     }
+ 
+-    fn take_bytes(&mut self) -> Vec<u8> {
++    pub(super) fn take_bytes(&mut self) -> Vec<u8> {
+         std::mem::take(self.inner.out_mut())
+     }
+ }
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index 5372798..8ad270b 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -9,6 +9,7 @@ mod branch_probe_support;
+ mod branch_probe_worktree;
+ mod cases_1;
+ mod cases_2;
++mod cjk_ime;
+ mod command_env;
+ mod default_workspace;
+ mod docker_endpoint;
+diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
+index 9ee4a2a..dbf71a4 100644
+--- a/crates/hc-tui/src/app/reload.rs
++++ b/crates/hc-tui/src/app/reload.rs
+@@ -51,6 +51,11 @@ impl App {
+         } else {
+             loaded.config.experimental.register_herdr_app_terminals
+         };
++        next.cjk_ime = if invalid("experimental") {
++            previous.cjk_ime.clone()
++        } else {
++            crate::config::CjkImeReveal::from_config(&loaded.config.experimental)
++        };
+         // Reload does not reset startup preferences or a user's current collapse state.
+         next.sidebar_start_collapsed = previous.sidebar_start_collapsed;
+         next.select_reporting_panes = previous.select_reporting_panes;
+diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
+index 43bca3c..823521e 100644
+--- a/crates/hc-tui/src/chrome/mod.rs
++++ b/crates/hc-tui/src/chrome/mod.rs
+@@ -183,6 +183,9 @@ pub struct ClientShellConfig {
+     /// `[experimental] register_herdr_app_terminals` — opt-in registration of
+     /// newly created workspaces and single-terminal tabs in `herdr-app`.
+     pub register_herdr_app_terminals: bool,
++    /// `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and
++    /// `cjk_ime_cursor_shape`.
++    pub cjk_ime: crate::config::CjkImeReveal,
+     pub right_click_passthrough_modifiers: Option<hc_vt::Mods>,
+     pub prompt_new_tab_name: bool,
+     pub prompt_new_workspace_name: bool,
+@@ -312,6 +315,7 @@ impl ClientShellConfig {
+             prompt_new_workspace_name: ui.prompt_new_workspace_name,
+             confirm_close: ui.confirm_close,
+             register_herdr_app_terminals: config.experimental.register_herdr_app_terminals,
++            cjk_ime: crate::config::CjkImeReveal::from_config(&config.experimental),
+             worktree_directory: config.worktrees.directory.clone(),
+             toast_delivery: ui.toast.delivery,
+             toast_delay_seconds: ui.toast.delay_seconds,
+diff --git a/crates/hc-tui/src/config/cjk_ime.rs b/crates/hc-tui/src/config/cjk_ime.rs
+new file mode 100644
+index 0000000..a268cce
+--- /dev/null
++++ b/crates/hc-tui/src/config/cjk_ime.rs
+@@ -0,0 +1,75 @@
++// Derived from herdr src/config/model.rs (`ImeCursorShape`) and
++// src/app/mod.rs (`parse_cjk_ime_agents`) (Apache-2.0).
++//! `[experimental] reveal_hidden_cursor_for_cjk_ime` and its two companion
++//! keys: when the host cursor follows a program that hides its own, so the
++//! input method's candidate window stays at the program's caret.
++
++use hc_vt::CursorShape;
++use serde::Deserialize;
++
++use super::ExperimentalConfig;
++use super::agent::{Agent, parse_agent_label};
++
++/// `cjk_ime_cursor_shape`: the DECSCUSR shape of the revealed cursor.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ImeCursorShape {
++    Block,
++    #[default]
++    SteadyBlock,
++    Underline,
++    SteadyUnderline,
++    Bar,
++    SteadyBar,
++}
++
++impl ImeCursorShape {
++    /// The cursor shape and whether it blinks.
++    pub fn shape(self) -> (CursorShape, bool) {
++        match self {
++            Self::Block => (CursorShape::Block, true),
++            Self::SteadyBlock => (CursorShape::Block, false),
++            Self::Underline => (CursorShape::Underline, true),
++            Self::SteadyUnderline => (CursorShape::Underline, false),
++            Self::Bar => (CursorShape::Bar, true),
++            Self::SteadyBar => (CursorShape::Bar, false),
++        }
++    }
++}
++
++/// The three keys resolved: which panes reveal a hidden cursor, and how.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct CjkImeReveal {
++    enabled: bool,
++    /// `None` without a configured list: any program qualifies. A list whose
++    /// names are all unknown stays an empty list and matches nothing.
++    agents: Option<Vec<Agent>>,
++    pub cursor_shape: ImeCursorShape,
++}
++
++impl CjkImeReveal {
++    /// Unknown agent names are dropped, so a typo cannot disable the others.
++    pub fn from_config(config: &ExperimentalConfig) -> Self {
++        Self {
++            enabled: config.reveal_hidden_cursor_for_cjk_ime,
++            agents: (!config.cjk_ime_agents.is_empty()).then(|| {
++                config
++                    .cjk_ime_agents
++                    .iter()
++                    .filter_map(|name| parse_agent_label(name))
++                    .collect()
++            }),
++            cursor_shape: config.cjk_ime_cursor_shape,
++        }
++    }
++
++    /// Whether a pane reveals its cursor; `agent` names the agent in it and
++    /// is only asked when a list is configured.
++    pub fn applies_to(&self, agent: impl FnOnce() -> Option<Agent>) -> bool {
++        self.enabled
++            && self
++                .agents
++                .as_ref()
++                .is_none_or(|listed| agent().is_some_and(|agent| listed.contains(&agent)))
++    }
++}
+diff --git a/crates/hc-tui/src/config/cjk_ime_tests.rs b/crates/hc-tui/src/config/cjk_ime_tests.rs
+new file mode 100644
+index 0000000..0fbf802
+--- /dev/null
++++ b/crates/hc-tui/src/config/cjk_ime_tests.rs
+@@ -0,0 +1,56 @@
++//! `[experimental]` keys that reveal a hidden cursor for CJK input methods:
++//! herdr's names, defaults and accepted values.
++
++use super::tests::load_text;
++use crate::config::ImeCursorShape;
++use crate::config::agent::Agent;
++
++fn reveal(text: &str) -> crate::config::CjkImeReveal {
++    let loaded = load_text(text);
++    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
++    crate::config::CjkImeReveal::from_config(&loaded.config.experimental)
++}
++
++#[test]
++fn the_reveal_is_off_by_default_with_a_steady_block() {
++    let defaults = reveal("");
++    assert!(!defaults.applies_to(|| Some(Agent::Claude)));
++    assert_eq!(defaults.cursor_shape, ImeCursorShape::SteadyBlock);
++}
++
++#[test]
++fn an_empty_list_covers_every_program_and_a_list_only_its_agents() {
++    let any = reveal("[experimental]\nreveal_hidden_cursor_for_cjk_ime = true\n");
++    assert!(any.applies_to(|| None));
++
++    let listed = reveal(
++        "[experimental]\nreveal_hidden_cursor_for_cjk_ime = true\n\
++         cjk_ime_agents = ['Claude', 'no-such-agent', 'codex']\n",
++    );
++    assert!(listed.applies_to(|| Some(Agent::Claude)));
++    assert!(listed.applies_to(|| Some(Agent::Codex)));
++    assert!(!listed.applies_to(|| Some(Agent::Pi)));
++    assert!(!listed.applies_to(|| None));
++
++    // Only typos: herdr reveals nothing rather than everything.
++    let typos = reveal(
++        "[experimental]\nreveal_hidden_cursor_for_cjk_ime = true\ncjk_ime_agents = ['cluade']\n",
++    );
++    assert!(!typos.applies_to(|| Some(Agent::Claude)));
++    assert!(!typos.applies_to(|| None));
++}
++
++#[test]
++fn every_cursor_shape_herdr_accepts_parses() {
++    for (value, shape) in [
++        ("block", ImeCursorShape::Block),
++        ("steady_block", ImeCursorShape::SteadyBlock),
++        ("underline", ImeCursorShape::Underline),
++        ("steady_underline", ImeCursorShape::SteadyUnderline),
++        ("bar", ImeCursorShape::Bar),
++        ("steady_bar", ImeCursorShape::SteadyBar),
++    ] {
++        let text = format!("[experimental]\ncjk_ime_cursor_shape = '{value}'\n");
++        assert_eq!(reveal(&text).cursor_shape, shape, "{value}");
++    }
++}
+diff --git a/crates/hc-tui/src/config/io.rs b/crates/hc-tui/src/config/io.rs
+index f05f440..5298d48 100644
+--- a/crates/hc-tui/src/config/io.rs
++++ b/crates/hc-tui/src/config/io.rs
+@@ -28,6 +28,10 @@ mod machines_key_tests;
+ #[path = "terminal_tests.rs"]
+ mod terminal_tests;
+ 
++#[cfg(test)]
++#[path = "cjk_ime_tests.rs"]
++mod cjk_ime_tests;
++
+ #[cfg(test)]
+ #[path = "tab_rows_key_tests.rs"]
+ mod tab_rows_key_tests;
+diff --git a/crates/hc-tui/src/config/mod.rs b/crates/hc-tui/src/config/mod.rs
+index 5b390e7..2bb47f0 100644
+--- a/crates/hc-tui/src/config/mod.rs
++++ b/crates/hc-tui/src/config/mod.rs
+@@ -10,6 +10,9 @@ mod theme_names;
+ pub use theme_names::THEME_NAMES;
+ pub(crate) use theme_names::canonical_theme_name;
+ 
++mod cjk_ime;
++pub use cjk_ime::{CjkImeReveal, ImeCursorShape};
++
+ pub mod window_title;
+ pub use window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken};
+ 
+diff --git a/crates/hc-tui/src/config/ui_options.rs b/crates/hc-tui/src/config/ui_options.rs
+index 77abf1d..3b1cab3 100644
+--- a/crates/hc-tui/src/config/ui_options.rs
++++ b/crates/hc-tui/src/config/ui_options.rs
+@@ -245,4 +245,12 @@ pub struct ExperimentalConfig {
+     pub pane_history: Option<bool>,
+     /// Opt-in: register newly created spaces and single-terminal tabs in `herdr-app`.
+     pub register_herdr_app_terminals: bool,
++    /// Show the host cursor at the focused program's position even while the
++    /// program hides it, so an input method's candidate window follows it.
++    pub reveal_hidden_cursor_for_cjk_ime: bool,
++    /// Limits the reveal to panes running one of these agents; empty means
++    /// every focused pane.
++    pub cjk_ime_agents: Vec<String>,
++    /// Shape of the revealed cursor.
++    pub cjk_ime_cursor_shape: ImeCursorShape,
+ }
+diff --git a/docs/keys.md b/docs/keys.md
+index e6d323c..2537c02 100644
+--- a/docs/keys.md
++++ b/docs/keys.md
+@@ -394,6 +394,25 @@ Both persistent floats and one-shot popups draw a unified modal frame: the backg
+  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ```
+ 
++## Chinese, Japanese and Korean input methods
++
++An input method opens its candidate window at the host terminal's cursor. Agents such as Claude Code hide that cursor and
++draw their own, so the window can appear somewhere else. These herdr keys make hc-tui show the host cursor at the
++focused program's cursor position even while the program hides it:
++
++```toml
++[experimental]
++reveal_hidden_cursor_for_cjk_ime = true      # default false
++cjk_ime_agents = ["claude", "codex"]         # default []: every focused pane
++cjk_ime_cursor_shape = "steady_block"        # the default
++```
++
++`cjk_ime_agents` takes herdr's agent names in any case and is matched against the agent the core reports for the pane;
++`claude` covers `claude-code`. Unknown names are ignored, and a list of only unknown names reveals nothing. The shape is
++one of `block`, `steady_block`, `underline`, `steady_underline`, `bar` and `steady_bar`. The cursor stays hidden while
++the pane is scrolled into its history or an overlay is open. As in herdr, popups and floating panes always follow the
++program's own cursor. A program that hides its cursor without drawing one shows an extra cursor while this is on.
++
+ ## Pasting text and images
+ 
+ `Ctrl+Shift+V` pastes text. That is your terminal's own shortcut, and the program receives it as a bracketed paste,

@@ -1,0 +1,416 @@
+fix(popup): keep floats and popups when their tab changes identity
+
+The first tab or split made in a folder workspace labels its terminals,
+which gives the tab a new id. A floating pane, popup or peek over that tab
+was then closed as orphaned, and its program ended. They now follow the
+tab's terminals. A client started later finds the new id in the layout
+document and ends no float before it has read that document.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6fb93dc..d720798 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ - Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
+ - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
++- A floating pane, popup or peek stays open when the first tab or split made in a folder workspace gives its tab a new identity. It used to be closed, and its program ended.
+ - A client that starts opens on the shared focus again, also when the terminal list arrives before the layout document. It used to open on the first workspace.
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
+ - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
+diff --git a/crates/hc-tui/src/app/float_reconcile.rs b/crates/hc-tui/src/app/float_reconcile.rs
+index cf089c4..f1a48ba 100644
+--- a/crates/hc-tui/src/app/float_reconcile.rs
++++ b/crates/hc-tui/src/app/float_reconcile.rs
+@@ -63,6 +63,12 @@ impl App {
+         !snapshot.tabs.iter().any(|t| t.tab_id == tab)
+     }
+ 
++    /// `float_owner_gone`, once the layout document can tell whether the tab
++    /// only changed its identity.
++    pub(super) fn owner_gone(&self, owner: &str) -> bool {
++        !self.layout_unread() && Self::float_owner_gone(&self.projection.endpoints, owner)
++    }
++
+     /// Hidden floats after every publish: record sightings, drop
+     /// `rm`-reaped exits, kill floats whose owner tab is really gone,
+     /// and adopt labeled records a restart left behind.
+@@ -86,9 +92,7 @@ impl App {
+         let kill = self
+             .floats
+             .iter()
+-            .filter(|(key, entry)| {
+-                !entry.kill_sent && Self::float_owner_gone(&self.projection.endpoints, &key.owner)
+-            })
++            .filter(|(key, entry)| !entry.kill_sent && self.owner_gone(&key.owner))
+             .map(|(key, entry)| (key.clone(), entry.terminal.clone(), entry.created_ms))
+             .collect::<Vec<_>>();
+         for (key, terminal, created_ms) in kill {
+@@ -129,7 +133,14 @@ impl App {
+                 Some((key, term.address.clone(), term.created_ms))
+             })
+             .collect::<Vec<_>>();
+-        for (key, terminal, created_ms) in adoptable {
++        for (mut key, terminal, created_ms) in adoptable {
++            // Its label keeps the tab id it started under.
++            if self.holds_float(&terminal) {
++                continue;
++            }
++            if let Some(owner) = self.moved_tab(&key.owner, None) {
++                key.owner = owner;
++            }
+             let claimed = self
+                 .floats
+                 .get(&key)
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index 1df9d40..e46aeda 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -69,6 +69,7 @@ mod navigator;
+ mod notices;
+ pub(crate) mod notifications;
+ mod notifications_focus;
++mod owner_follow;
+ mod pane;
+ mod pane_geometry;
+ mod pane_mouse;
+diff --git a/crates/hc-tui/src/app/mod_tests/floats_follow.rs b/crates/hc-tui/src/app/mod_tests/floats_follow.rs
+new file mode 100644
+index 0000000..5192a74
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/floats_follow.rs
+@@ -0,0 +1,129 @@
++//! A folder space gets its stable identity when the first tab or split is
++//! made in it: every terminal is labelled and the tab ids change. Whatever is
++//! open over such a tab stays open.
++use super::floats::*;
++use super::*;
++use crate::project::layout_key;
++use hc_proto::terminal::Terminal;
++use hc_proto::watch::{DocKey, Document};
++use serde_json::json;
++
++const FOLDER: &str = "/home/user/acme-shop";
++
++/// t1 as `hc run` starts it, without a place of its own.
++fn unplaced() -> Terminal {
++    let mut term = crate::sidebar::fixture::term("t1");
++    term.cwd = FOLDER.into();
++    term.labels.clear();
++    term
++}
++
++/// t1 after the adoption labelled it.
++fn placed() -> Terminal {
++    let mut term = unplaced();
++    term.labels.insert("herdr.space".into(), "chosen".into());
++    term.labels.insert("herdr.tab".into(), "tab-id".into());
++    term
++}
++
++fn placed_key() -> String {
++    layout_key(None, "space:6:chosen/tab:6:tab-id")
++}
++
++/// A client focused on t1 before the adoption, and its tab's key.
++fn folder_app() -> (App, String) {
++    let mut app = two_spaces();
++    publish(&mut app, vec![unplaced()]);
++    app.focused = Some("t1".into());
++    app.reconcile_published_view();
++    let owner = app.focused_owner_key().unwrap();
++    assert!(owner.contains("cwd:"), "{owner}");
++    (app, owner)
++}
++
++fn adopt(app: &mut App, owner: &str) {
++    let space = owner.rsplit_once("/tab:").unwrap().0;
++    let value = json!({"schema": 1, "adoptions": {space: {"machine": null, "space": "chosen",
++        "tabs": {owner: "tab-id"}, "name": "acme-shop", "custom_label": false}}});
++    app.view.documents_mut().insert(
++        DocKey {
++            machine: None,
++            name: "hc-tui".into(),
++        },
++        Arc::new(Document {
++            value,
++            version: 1,
++            read: true,
++            ..Default::default()
++        }),
++    );
++}
++
++#[tokio::test]
++async fn a_shown_float_stays_with_a_tab_that_gets_a_new_identity() {
++    let (mut app, owner) = folder_app();
++    spawn_shown(&mut app, "t9", 9);
++    publish(&mut app, vec![unplaced(), float_term("t9", &owner, 9)]);
++    // The labels arrive before the layout document that explains them.
++    publish(&mut app, vec![placed(), float_term("t9", &owner, 9)]);
++    let popup = app.popup.as_ref().expect("the float stays open");
++    assert_eq!(popup.key.as_ref().unwrap().owner, placed_key());
++    // Its label still names the old id: it must not come up a second time.
++    publish(&mut app, vec![placed(), float_term("t9", &owner, 9)]);
++    assert!(app.popup.is_some());
++    assert!(app.floats.is_empty());
++}
++
++#[tokio::test]
++async fn a_parked_float_follows_a_tab_that_is_not_in_front() {
++    let (mut app, owner) = folder_app();
++    spawn_shown(&mut app, "t9", 9);
++    let float = float_term("t9", &owner, 9);
++    let other = base_terms().pop().unwrap();
++    publish(&mut app, vec![unplaced(), other.clone(), float.clone()]);
++    app.focused = Some("t2".into());
++    app.reconcile_published_view();
++    publish(&mut app, vec![placed(), other, float]);
++    let (key, entry) = app.floats.iter().next().expect("the float is parked");
++    assert_eq!(key.owner, placed_key());
++    assert!(!entry.kill_sent);
++    // Coming back shows it again.
++    app.focused = Some("t1".into());
++    app.reconcile_published_view();
++    assert!(app.popup.as_ref().is_some_and(|p| p.terminal == "t9"));
++}
++
++#[tokio::test]
++async fn a_one_shot_popup_stays_until_the_user_switches_tabs() {
++    let (mut app, _) = folder_app();
++    let other = base_terms().pop().unwrap();
++    publish(&mut app, vec![unplaced(), other.clone()]);
++    app.run_custom_command(&ephemeral("htop"));
++    app.on_popup_spawned("t9".into(), 9);
++    publish(&mut app, vec![placed(), other]);
++    assert!(app.popup.is_some(), "nobody switched tabs");
++    app.focused = Some("t2".into());
++    app.reconcile_published_view();
++    assert!(app.popup.is_none());
++}
++
++/// A client started after the adoption knows the float only by its label,
++/// and at first not even the document that says what the label means.
++#[tokio::test]
++async fn a_restarted_client_finds_the_float_of_a_renamed_tab() {
++    let (_, owner) = folder_app();
++    let mut app = two_spaces();
++    app.view
++        .documents_mut()
++        .insert(shared::key(), Arc::new(Document::default()));
++    let terms = vec![placed(), float_term("t9", &owner, 9)];
++    publish(&mut app, terms.clone());
++    publish(&mut app, terms);
++    assert!(app.floats.values().all(|entry| !entry.kill_sent));
++    adopt(&mut app, &owner);
++    app.reconcile_published_view();
++    app.reconcile_published_view();
++    let (key, entry) = app.floats.iter().next().expect("the float is adopted");
++    assert_eq!(key.owner, placed_key());
++    assert!(!entry.kill_sent);
++}
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index 70d1129..f7095b7 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -26,6 +26,7 @@ mod float_size;
+ mod float_size_wire;
+ mod float_takeover;
+ mod floats;
++mod floats_follow;
+ mod floats_lifecycle;
+ mod focus_request;
+ mod focus_request_gates;
+diff --git a/crates/hc-tui/src/app/owner_follow.rs b/crates/hc-tui/src/app/owner_follow.rs
+new file mode 100644
+index 0000000..cd89538
+--- /dev/null
++++ b/crates/hc-tui/src/app/owner_follow.rs
+@@ -0,0 +1,113 @@
++//! Floats, popups and the peek stay with the tab they opened over while that
++//! tab changes its identity. The first tab or split made in a folder space
++//! labels every terminal of the space, so its tabs get new ids although
++//! nothing on screen moved; a lookup under the old id finds the tab gone.
++use super::float::FloatKey;
++use super::*;
++use crate::chrome::snapshot::{
++    ClientEndpointId, ClientEndpointStatus, ClientShellEndpoint, ClientShellSnapshot,
++};
++use crate::project::{Projection, layout_key};
++
++/// What `machine`'s endpoint shows; `None` while that is unknown.
++fn shown<'a>(
++    endpoints: &'a [ClientShellEndpoint],
++    machine: Option<&str>,
++) -> Option<&'a ClientShellSnapshot> {
++    let id = machine.map_or(ClientEndpointId::Local, |m| {
++        ClientEndpointId::Remote(m.to_owned())
++    });
++    endpoints
++        .iter()
++        .find(|e| e.endpoint_id == id && e.status == ClientEndpointStatus::Online)?
++        .snapshot
++        .as_deref()
++}
++
++impl App {
++    /// Runs right after a new projection replaced `old`, before anything
++    /// compares owners with the focused tab.
++    pub(super) fn follow_moved_tabs(&mut self, old: &Projection) {
++        let (before, now) = (&old.snapshot, &self.projection.snapshot);
++        // The focused pane is the same, so nobody switched tabs.
++        if before.focused_pane_id.is_some() && before.focused_pane_id == now.focused_pane_id {
++            let popup = self.popup.as_mut().map(|popup| &mut popup.owner_tab);
++            let peek = self.peek.as_mut().map(|peek| &mut peek.owner_tab);
++            for owner in popup.into_iter().chain(peek) {
++                if owner.is_some() && *owner == before.focused_tab_id {
++                    owner.clone_from(&now.focused_tab_id);
++                }
++            }
++        }
++        let owners = self
++            .floats
++            .keys()
++            .chain(self.popup.as_ref().and_then(|popup| popup.key.as_ref()))
++            .map(|key| key.owner.clone())
++            .chain(self.popup_pending.as_ref().map(|p| p.owner.clone()))
++            .collect::<std::collections::BTreeSet<_>>();
++        for owner in owners {
++            if let Some(new) = self.moved_tab(&owner, Some(old)) {
++                self.rename_owner(&owner, &new);
++            }
++        }
++    }
++
++    /// The key `owner`'s tab has now, when it is no longer shown under its
++    /// old one: the tab that shows its terminals, or the one the layout
++    /// document says it became, which a client started later knows too.
++    pub(super) fn moved_tab(&mut self, owner: &str, old: Option<&Projection>) -> Option<String> {
++        let (machine, tab) = Self::owner_parts(owner)?;
++        let document = self.project_cache.own_document(&self.view);
++        let now = shown(&self.projection.endpoints, machine)?;
++        if now.tabs.iter().any(|t| t.tab_id == tab) {
++            return None;
++        }
++        old.and_then(|old| shown(&old.endpoints, machine))
++            .and_then(|before| {
++                let held = before.panes.iter().filter(|pane| pane.tab_id == tab);
++                held.filter_map(|pane| now.panes.iter().find(|p| p.pane_id == pane.pane_id))
++                    .map(|pane| layout_key(machine, &pane.tab_id))
++                    .next()
++            })
++            .or_else(|| {
++                document.adopted_tab(owner).filter(|key| {
++                    now.tabs
++                        .iter()
++                        .any(|t| layout_key(machine, &t.tab_id) == *key)
++                })
++            })
++    }
++
++    fn rename_owner(&mut self, owner: &str, new: &str) {
++        let keys = self.floats.keys().filter(|key| key.owner == owner);
++        for key in keys.cloned().collect::<Vec<_>>() {
++            let moved = FloatKey {
++                owner: new.to_owned(),
++                command: key.command.clone(),
++            };
++            // One tab has one float per binding; the other one loses its tab.
++            if !self.floats.contains_key(&moved)
++                && let Some(entry) = self.floats.remove(&key)
++            {
++                self.floats.insert(moved, entry);
++            }
++        }
++        let shown = self.popup.as_mut().and_then(|popup| popup.key.as_mut());
++        let pending = self.popup_pending.as_mut().map(|p| &mut p.owner);
++        for key in shown.map(|key| &mut key.owner).into_iter().chain(pending) {
++            if key == owner {
++                *key = new.to_owned();
++            }
++        }
++    }
++
++    /// Whether this client already shows or parks the float `terminal`.
++    pub(super) fn holds_float(&self, terminal: &str) -> bool {
++        self.floats.values().any(|entry| entry.terminal == terminal)
++            || self
++                .popup
++                .as_ref()
++                .is_some_and(|popup| popup.persistent && popup.terminal == terminal)
++    }
++}
+diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
+index edebb0c..f76ab65 100644
+--- a/crates/hc-tui/src/app/popup.rs
++++ b/crates/hc-tui/src/app/popup.rs
+@@ -378,6 +378,11 @@ impl App {
+     /// or drops when its `rm` terminal is reaped.
+     pub(super) fn reconcile_popups(&mut self) {
+         let focused_owner = self.focused_owner_key();
++        let owner_gone = self
++            .popup
++            .as_ref()
++            .and_then(|popup| popup.key.as_ref())
++            .is_some_and(|key| self.owner_gone(&key.owner));
+         if let Some(popup) = &mut self.popup {
+             let seen = self.view.inventory.get(&popup.terminal).is_some();
+             popup.seen |= seen;
+@@ -387,9 +392,6 @@ impl App {
+                 // The qualified owner tab disappeared for good — kill.
+                 // `sync_float_focus` normally demotes a focus switch the
+                 // same event; the wrong-owner arm stays defensive.
+-                let owner_gone = popup.key.as_ref().is_some_and(|key| {
+-                    Self::float_owner_gone(&self.projection.endpoints, &key.owner)
+-                });
+                 let wrong_tab = popup
+                     .key
+                     .as_ref()
+diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
+index d848d59..277a82d 100644
+--- a/crates/hc-tui/src/app/view_sync.rs
++++ b/crates/hc-tui/src/app/view_sync.rs
+@@ -48,6 +48,7 @@ impl App {
+             }
+             self.presentation
+                 .project(&self.view, &mut self.projection, &self.waiting);
++            self.follow_moved_tabs(&old_projection);
+             self.sync_agent_status_clock(Instant::now());
+             self.apply_branch_overlay();
+             self.probe
+diff --git a/crates/hc-tui/src/structure/mod.rs b/crates/hc-tui/src/structure/mod.rs
+index 4b508b8..55466ea 100644
+--- a/crates/hc-tui/src/structure/mod.rs
++++ b/crates/hc-tui/src/structure/mod.rs
+@@ -125,6 +125,15 @@ impl Document {
+         }
+         Ok(document)
+     }
++
++    /// The layout key an adoption gave the tab stored under `key` before.
++    pub(crate) fn adopted_tab(&self, key: &str) -> Option<String> {
++        self.adoptions.values().find_map(|adoption| {
++            let (space, tab) = (&adoption.space, adoption.tabs.get(key)?);
++            let id = format!("space:{}:{space}/tab:{}:{tab}", space.len(), tab.len());
++            Some(crate::project::layout_key(adoption.machine.as_deref(), &id))
++        })
++    }
+ }
+ 
+ #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+diff --git a/docs/layout.md b/docs/layout.md
+index 024b2f7..c4e58b0 100644
+--- a/docs/layout.md
++++ b/docs/layout.md
+@@ -72,6 +72,11 @@ does nothing until a request with a new `id` arrives:
+   when it switches to a different core, becomes the baseline and is not applied.
+   The last applied `id` survives reconnects to the same core.
+ 
++A floating pane, popup or peek stays with its tab when that agreement renames
++the tab. A client follows the tab's terminals, whichever id they are shown under;
++one started later resolves the id in the float's `hc-tui.owner-tab` label through the
++stored agreement, and ends no float as orphaned before it has read the document.
++
+ Creating a tab or split uses `terminal.run`, with `herdr.space`, `herdr.tab`
+ and `herdr.seen=0` labels. Opaque label identities for cwd-only groups are
+ agreed by CAS before promotion. Concurrent clients reuse that agreement;

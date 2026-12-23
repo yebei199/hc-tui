@@ -1,0 +1,1285 @@
+feat(alerts): show desktop notifications and play sound files
+
+`[ui.toast] delivery = "system"` only wrote a terminal sequence, and the
+`[ui.sound]` paths were parsed but never opened. Both now run the programs
+herdr 0.9.5 uses, off the event loop and with a time limit.
+
+Without a desktop session, a configured file or a working program, the
+terminal notification and the bell stay as the fallback. Unusable sound
+files are reported as config diagnostics at startup.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1bc4ce4..4c354ec 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,8 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ### Added
+ 
++- `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
++- `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
+ - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
+ 
+ ### Fixed
+diff --git a/crates/hc-tui/src/alert_host.rs b/crates/hc-tui/src/alert_host.rs
+new file mode 100644
+index 0000000..3d93eb6
+--- /dev/null
++++ b/crates/hc-tui/src/alert_host.rs
+@@ -0,0 +1,82 @@
++// Derived in part from herdr src/platform/linux.rs (`run_notification_command`,
++// the display check) and src/sound.rs (the player time limit) (Apache-2.0).
++//! The machine alerts are delivered on — where this client runs, also with
++//! `--remote` — and the one way alerts run a program there.
++
++use std::ffi::OsString;
++use std::process::Stdio;
++use std::time::Duration;
++
++use tokio::process::Command;
++
++/// herdr's bound on one audio player. It holds for the notification
++/// program too, which herdr waits for without a limit.
++const PROGRAM_LIMIT: Duration = Duration::from_secs(15);
++
++/// What the client's machine offers to alerts.
++#[derive(Clone, Debug)]
++pub(crate) struct AlertHost {
++    /// The `PATH` programs are looked up in; `None` is this process's own.
++    pub path: Option<OsString>,
++    /// A desktop session is there to show a notification.
++    pub desktop: bool,
++    /// `HERDR_DISABLE_SOUND`/`NEXTEST` — the reference playback kill-switch.
++    pub muted: bool,
++}
++
++impl AlertHost {
++    pub(crate) fn detect() -> AlertHost {
++        let set = |name: &str| std::env::var_os(name).is_some();
++        let muted = set("HERDR_DISABLE_SOUND") || set("NEXTEST");
++        if cfg!(test) {
++            // A test that brings no programs of its own finds none, so it
++            // can never reach a real desktop or speaker.
++            return AlertHost {
++                path: Some("/nonexistent".into()),
++                desktop: false,
++                muted,
++            };
++        }
++        AlertHost {
++            path: None,
++            desktop: cfg!(target_os = "macos") || set("DISPLAY") || set("WAYLAND_DISPLAY"),
++            muted,
++        }
++    }
++
++    /// `program`, looked up by name when it runs, so that a wrapper earlier
++    /// in `PATH` decides what happens.
++    pub(crate) fn command(&self, program: &str) -> Command {
++        let mut command = Command::new(program);
++        if let Some(path) = &self.path {
++            command.env("PATH", path);
++        }
++        command
++    }
++}
++
++/// Runs `command` and waits for it off the event loop. `true` when it exits
++/// 0; `false` when it is missing, fails or runs into the limit, where it is
++/// killed with everything it started.
++///
++/// It gets no stdio and its own process group: a player that would read
++/// keys from the terminal itself (mpv) does not when in the background.
++pub(crate) async fn succeeds(mut command: Command) -> bool {
++    command
++        .process_group(0)
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::null());
++    let Ok(mut child) = command.spawn() else {
++        return false;
++    };
++    let exited = tokio::time::timeout(PROGRAM_LIMIT, child.wait()).await;
++    if let Ok(status) = exited {
++        return status.is_ok_and(|status| status.success());
++    }
++    if let Some(pid) = child.id() {
++        crate::update_run::signal_group(pid as i32, libc::SIGKILL);
++    }
++    let _ = child.wait().await;
++    false
++}
+diff --git a/crates/hc-tui/src/app/host_alerts.rs b/crates/hc-tui/src/app/host_alerts.rs
+new file mode 100644
+index 0000000..f4112c0
+--- /dev/null
++++ b/crates/hc-tui/src/app/host_alerts.rs
+@@ -0,0 +1,179 @@
++// Derived from herdr src/client/notifications.rs
++// (`handle_shell_notification_effects`) and src/sound.rs (`play`)
++// (Apache-2.0).
++//! Alerts that leave the client: desktop notifications and sound files,
++//! each run by a program off the event loop, and the terminal sequences
++//! that stand in when no program could deliver one.
++
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++
++use tokio::sync::{Semaphore, mpsc};
++
++use super::App;
++use crate::alert_host::AlertHost;
++use crate::config::agent::Agent;
++use crate::desktop_notification::DesktopNotification;
++use crate::sound::NotificationSound;
++
++/// Sounds playing at once, and notifications waiting for the one before
++/// them — as many as the in-app toast queue holds.
++const MAX_IN_FLIGHT: usize = super::notifications::MAX_QUEUED_NOTIFICATIONS;
++
++/// How a program's attempt at one alert ended.
++#[derive(Debug, PartialEq, Eq)]
++pub(super) enum AlertOutcome {
++    /// A program took it; nothing is left to do.
++    Delivered,
++    /// No player played the sound: ring the bell instead.
++    Bell,
++    /// No program showed the notification: ask the terminal instead.
++    Terminal(DesktopNotification),
++}
++
++/// The programs in flight and the channel their outcomes return on.
++pub(super) struct HostAlerts {
++    pub(super) host: AlertHost,
++    outcome_tx: mpsc::Sender<AlertOutcome>,
++    outcome_rx: mpsc::Receiver<AlertOutcome>,
++    /// The worker that shows notifications one by one, so two about the
++    /// same agent keep their order. Started by the first.
++    notifier: Option<mpsc::Sender<DesktopNotification>>,
++    players: Arc<Semaphore>,
++}
++
++impl HostAlerts {
++    pub(super) fn new(host: AlertHost) -> HostAlerts {
++        let (outcome_tx, outcome_rx) = mpsc::channel(MAX_IN_FLIGHT);
++        HostAlerts {
++            host,
++            outcome_tx,
++            outcome_rx,
++            notifier: None,
++            players: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
++        }
++    }
++
++    /// The next finished alert; pending while there is none.
++    pub(super) async fn finished(&mut self) -> AlertOutcome {
++        match self.outcome_rx.recv().await {
++            Some(outcome) => outcome,
++            // Unreachable while `self` holds a sender.
++            None => std::future::pending().await,
++        }
++    }
++
++    /// Queues a desktop notification, or hands it back when there is no
++    /// desktop or a hung program has the queue full.
++    fn notify(&mut self, notification: DesktopNotification) -> Result<(), DesktopNotification> {
++        if !self.host.desktop {
++            return Err(notification);
++        }
++        self.notifier
++            .get_or_insert_with(|| spawn_notifier(self.host.clone(), self.outcome_tx.clone()))
++            .try_send(notification)
++            .map_err(|error| match error {
++                mpsc::error::TrySendError::Full(notification)
++                | mpsc::error::TrySendError::Closed(notification) => notification,
++            })
++    }
++
++    /// Plays `path`. Sounds overlap like the reference's; one more on top
++    /// of `MAX_IN_FLIGHT` would add nothing and is dropped.
++    fn play(&self, path: PathBuf) {
++        let Ok(permit) = Arc::clone(&self.players).try_acquire_owned() else {
++            return;
++        };
++        let host = self.host.clone();
++        let outcomes = self.outcome_tx.clone();
++        tokio::spawn(async move {
++            let _permit = permit;
++            let outcome = if crate::sound::play(&host, &path).await {
++                AlertOutcome::Delivered
++            } else {
++                AlertOutcome::Bell
++            };
++            let _ = outcomes.send(outcome).await;
++        });
++    }
++}
++
++fn spawn_notifier(
++    host: AlertHost,
++    outcomes: mpsc::Sender<AlertOutcome>,
++) -> mpsc::Sender<DesktopNotification> {
++    let (queue_tx, mut queue) = mpsc::channel::<DesktopNotification>(MAX_IN_FLIGHT);
++    tokio::spawn(async move {
++        while let Some(notification) = queue.recv().await {
++            let outcome = if notification.show(&host).await {
++                AlertOutcome::Delivered
++            } else {
++                AlertOutcome::Terminal(notification)
++            };
++            if outcomes.send(outcome).await.is_err() {
++                return;
++            }
++        }
++    });
++    queue_tx
++}
++
++impl App {
++    /// `sound.allows` and the env kill-switches, then the configured file;
++    /// without one the host bell rings.
++    pub(super) fn emit_notification_sound(
++        &mut self,
++        sound: NotificationSound,
++        agent: Option<Agent>,
++    ) {
++        if self.host_alerts.host.muted || !self.shell.sound.allows(agent) {
++            return;
++        }
++        let config_dir = self.shell.local_config_path.parent();
++        match self
++            .shell
++            .sound
++            .path_for(sound, config_dir.unwrap_or(Path::new(".")))
++        {
++            Some(path) => self.host_alerts.play(path),
++            None => self.ring_bell(),
++        }
++    }
++
++    /// `delivery = "system"`: the desktop, else the outer terminal.
++    pub(super) fn emit_system_notification(&mut self, title: String, body: Option<String>) {
++        let notification = DesktopNotification { title, body };
++        if let Err(notification) = self.host_alerts.notify(notification) {
++            self.emit_terminal_notification(&notification.title, notification.body.as_deref());
++        }
++    }
++
++    /// `delivery = "terminal"`: an OSC 9/99 sequence, if the outer terminal
++    /// is known to take one.
++    pub(super) fn emit_terminal_notification(&mut self, title: &str, body: Option<&str>) {
++        let message = format!("{title}: {}", body.unwrap_or_default());
++        let (title, body) = crate::terminal_notify::split_message(&message);
++        if let Some(bytes) = crate::terminal_notify::notification_bytes(
++            self.notify_backend,
++            self.in_tmux,
++            title,
++            body.filter(|body| !body.is_empty()),
++        ) {
++            let _ = (self.host_control)(&bytes);
++        }
++    }
++
++    pub(super) fn on_alert_outcome(&mut self, outcome: AlertOutcome) {
++        match outcome {
++            AlertOutcome::Delivered => {}
++            AlertOutcome::Bell => self.ring_bell(),
++            AlertOutcome::Terminal(DesktopNotification { title, body }) => {
++                self.emit_terminal_notification(&title, body.as_deref());
++            }
++        }
++    }
++
++    fn ring_bell(&mut self) {
++        let _ = (self.host_control)(&crate::terminal_notify::terminal_bells(1));
++    }
++}
+diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
+index 7df1ecc..fb4d58d 100644
+--- a/crates/hc-tui/src/app/init.rs
++++ b/crates/hc-tui/src/app/init.rs
+@@ -306,6 +306,7 @@ impl App {
+             notification_hit: ratatui::layout::Rect::default(),
+             notify_backend: crate::terminal_notify::detect_backend(),
+             in_tmux: crate::terminal_notify::in_tmux(),
++            host_alerts: host_alerts::HostAlerts::new(crate::alert_host::AlertHost::detect()),
+             seen_looked: Default::default(),
+             seen_inflight: Default::default(),
+             seen_tx,
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index 0e4044e..4837445 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -49,6 +49,7 @@ pub(crate) use focus_request::FOCUS_DOC_NAME;
+ mod global_menu;
+ mod help;
+ mod host;
++mod host_alerts;
+ mod image_paste;
+ mod init;
+ pub(crate) mod input;
+@@ -507,6 +508,8 @@ pub struct App {
+     /// OSC 9/99 backend + tmux wrap, detected once from the env.
+     notify_backend: Option<crate::terminal_notify::TerminalNotificationBackend>,
+     in_tmux: bool,
++    /// Desktop notifications and sounds run by programs of this machine.
++    host_alerts: host_alerts::HostAlerts,
+     /// Per-pane turn markers for `herdr.seen` — the reference's
+     /// `looked`. Only currently-visible panes keep an entry.
+     seen_looked: std::collections::HashMap<String, u64>,
+diff --git a/crates/hc-tui/src/app/mod_tests/host_alerts.rs b/crates/hc-tui/src/app/mod_tests/host_alerts.rs
+new file mode 100644
+index 0000000..073665b
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/host_alerts.rs
+@@ -0,0 +1,298 @@
++//! Desktop notifications and sound files: what the programs on `PATH` get
++//! to run, and what the outer terminal gets when they do not deliver.
++use super::m4s2::{app_alerts, captured, publish_word};
++use super::*;
++use crate::alert_host::AlertHost;
++use crate::config::{AgentSoundSetting, ToastDelivery};
++use crate::terminal_notify::TerminalNotificationBackend;
++use crate::test_support::TestDir;
++use crate::testcore;
++use std::sync::Mutex;
++
++/// The player tried first on this platform.
++const PLAYER: &str = if cfg!(target_os = "macos") {
++    "afplay"
++} else {
++    "paplay"
++};
++
++/// What a host-control sink recorded.
++type Written = Arc<Mutex<Vec<Vec<u8>>>>;
++
++/// A directory of stand-in programs, used as the whole `PATH`.
++struct Programs(TestDir);
++
++impl Programs {
++    fn new() -> Programs {
++        Programs(TestDir::new("hctui-alerts"))
++    }
++
++    /// Adds a program that records its arguments, one line per run, and
++    /// then does `body`. A child process writes the file: held open here, it
++    /// could leak into a parallel test's fork and fail to run as busy.
++    fn add(&self, name: &str, body: &str) {
++        let script =
++            format!("#!/bin/sh\n{{ printf '[%s]' \"$@\"; echo; }} >> \"$0.runs\"\n{body}\n");
++        let written = std::process::Command::new("/bin/sh")
++            .args([
++                "-c",
++                "printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"",
++                "sh",
++            ])
++            .arg(self.0.join(name))
++            .arg(script)
++            .status()
++            .unwrap();
++        assert!(written.success(), "cannot write the {name} stand-in");
++    }
++
++    fn runs(&self, name: &str) -> Vec<String> {
++        std::fs::read_to_string(self.0.join(format!("{name}.runs")))
++            .unwrap_or_default()
++            .lines()
++            .map(str::to_owned)
++            .collect()
++    }
++
++    /// `app_alerts` on a machine that has just these programs.
++    fn app(&self, delivery: ToastDelivery) -> (App, Written) {
++        let mut app = app_alerts();
++        app.host_alerts.host = AlertHost {
++            path: Some(self.0.path().into()),
++            desktop: true,
++            muted: false,
++        };
++        app.shell.toast_delivery = delivery;
++        app.notify_backend = Some(TerminalNotificationBackend::Ghostty);
++        app.in_tmux = false;
++        let (written, sink) = captured();
++        app.set_host_control(sink);
++        (app, written)
++    }
++
++    /// The same with sound files configured and no notifications.
++    fn sound_app(&self) -> (App, Written) {
++        let (mut app, written) = self.app(ToastDelivery::Off);
++        app.shell.local_config_path = "/home/user/config/config.toml".into();
++        app.shell.sound.done_path = Some("sounds/done.mp3".into());
++        app.shell.sound.request_path = Some("sounds/request.mp3".into());
++        (app, written)
++    }
++}
++
++/// Waits for the next program to end and applies the result, as the run
++/// loop does.
++async fn finish_alert(app: &mut App) {
++    let outcome = tokio::time::timeout(testcore::DEADLINE, app.host_alerts.finished())
++        .await
++        .expect("an alert program finishes");
++    app.on_alert_outcome(outcome);
++}
++
++fn bells(written: &Written) -> usize {
++    let written = written.lock().unwrap();
++    written.iter().filter(|bytes| *bytes == b"\x07").count()
++}
++
++#[cfg(not(target_os = "macos"))]
++fn terminal_notifications(written: &Written) -> Vec<String> {
++    let written = written.lock().unwrap();
++    written
++        .iter()
++        .filter(|bytes| bytes.starts_with(b"\x1b]9;"))
++        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
++        .collect()
++}
++
++/// `address` reports as `agent` and blocks.
++fn block_as(app: &mut App, address: &str, agent: &str) {
++    let mut terms: Vec<_> = app.view.inventory.terminals().values().cloned().collect();
++    let term = terms.iter_mut().find(|t| t.address == address).unwrap();
++    let mut status = crate::sidebar::fixture::status("blocked");
++    status.app = agent.into();
++    term.status = Some(status);
++    let seq = app.view.inventory.seq() + 1;
++    app.view.inventory_mut().replace(seq, terms);
++    app.reconcile_published_view();
++}
++
++#[cfg(not(target_os = "macos"))]
++#[tokio::test]
++async fn a_blocked_agent_sends_one_desktop_notification() {
++    let programs = Programs::new();
++    programs.add("notify-send", "exit 0");
++    let (mut app, written) = programs.app(ToastDelivery::System);
++    publish_word(&mut app, "t1", "blocked", 1);
++    finish_alert(&mut app).await;
++    publish_word(&mut app, "t1", "blocked", 1);
++    // The next alert ends the wait: a second notification for the block
++    // would have been shown before it.
++    publish_word(&mut app, "t1", "working", 1);
++    publish_word(&mut app, "t1", "done", 2);
++    finish_alert(&mut app).await;
++    assert_eq!(
++        programs.runs("notify-send"),
++        [
++            "[--app-name][Herdr][--][t1 needs attention][space-a · 1]",
++            "[--app-name][Herdr][--][t1 finished][space-a · 1]",
++        ]
++    );
++    assert!(terminal_notifications(&written).is_empty());
++}
++
++#[cfg(not(target_os = "macos"))]
++#[tokio::test]
++async fn a_failing_notification_program_falls_back_to_the_terminal() {
++    let programs = Programs::new();
++    programs.add("notify-send", "exit 1");
++    let (mut app, written) = programs.app(ToastDelivery::System);
++    publish_word(&mut app, "t1", "blocked", 1);
++    finish_alert(&mut app).await;
++    assert_eq!(programs.runs("notify-send").len(), 1);
++    assert_eq!(
++        terminal_notifications(&written),
++        ["\x1b]9;t1 needs attention: space-a · 1\x1b\\"]
++    );
++}
++
++/// Through the real loop: the fallback has to reach the terminal without
++/// any input or view change waking the client.
++#[cfg(not(target_os = "macos"))]
++#[tokio::test]
++async fn a_missing_notification_program_falls_back_while_the_client_runs() {
++    let programs = Programs::new();
++    let (mut app, _) = programs.app(ToastDelivery::System);
++    let (written_tx, mut written) = mpsc::unbounded_channel();
++    app.set_host_control(Box::new(move |bytes| {
++        let _ = written_tx.send(bytes.to_vec());
++        Ok(())
++    }));
++    publish_word(&mut app, "t1", "blocked", 1);
++    let (_ui_tx, mut ui) = mpsc::channel(1);
++    let (_reply_tx, mut replies) = mpsc::channel(1);
++    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
++    let notification = async {
++        loop {
++            let bytes = written.recv().await.expect("the app holds the sink");
++            if bytes.starts_with(b"\x1b]9;") {
++                return bytes;
++            }
++        }
++    };
++    tokio::select! {
++        _ = app.run(&mut term, &mut ui, &mut replies) => panic!("the client quit"),
++        bytes = tokio::time::timeout(testcore::DEADLINE, notification) => assert_eq!(
++            String::from_utf8(bytes.expect("the terminal notification")).unwrap(),
++            "\x1b]9;t1 needs attention: space-a · 1\x1b\\"
++        ),
++    }
++}
++
++#[tokio::test]
++async fn completions_and_requests_play_their_own_file() {
++    let programs = Programs::new();
++    programs.add(PLAYER, "exit 0");
++    let (mut app, written) = programs.sound_app();
++    publish_word(&mut app, "t1", "working", 1);
++    publish_word(&mut app, "t1", "done", 2);
++    finish_alert(&mut app).await;
++    publish_word(&mut app, "t1", "blocked", 2);
++    finish_alert(&mut app).await;
++    assert_eq!(
++        programs.runs(PLAYER),
++        [
++            "[/home/user/config/sounds/done.mp3]",
++            "[/home/user/config/sounds/request.mp3]",
++        ]
++    );
++    assert_eq!(bells(&written), 0);
++}
++
++/// A wrapper that decides to stay silent exits 0 without playing: nothing
++/// else may make a sound in its place.
++#[tokio::test]
++async fn a_player_that_stays_silent_and_exits_0_is_not_replaced() {
++    let programs = Programs::new();
++    programs.add(PLAYER, "exit 0");
++    programs.add("mpv", "exit 0");
++    let (mut app, written) = programs.sound_app();
++    publish_word(&mut app, "t1", "blocked", 1);
++    finish_alert(&mut app).await;
++    assert_eq!(programs.runs(PLAYER).len(), 1);
++    assert!(programs.runs("mpv").is_empty());
++    assert_eq!(bells(&written), 0);
++}
++
++#[cfg(not(target_os = "macos"))]
++#[tokio::test]
++async fn a_failing_player_passes_the_sound_to_the_next() {
++    let programs = Programs::new();
++    programs.add("paplay", "exit 1");
++    programs.add("ffplay", "exit 0");
++    let (mut app, written) = programs.sound_app();
++    publish_word(&mut app, "t1", "blocked", 1);
++    finish_alert(&mut app).await;
++    assert_eq!(programs.runs("paplay").len(), 1);
++    assert_eq!(
++        programs.runs("ffplay"),
++        ["[-nodisp][-autoexit][-loglevel][quiet][/home/user/config/sounds/request.mp3]"]
++    );
++    assert_eq!(bells(&written), 0);
++}
++
++#[tokio::test]
++async fn the_bell_rings_once_when_no_player_plays_the_file() {
++    let programs = Programs::new();
++    programs.add(PLAYER, "exit 1");
++    let (mut app, written) = programs.sound_app();
++    publish_word(&mut app, "t1", "blocked", 1);
++    finish_alert(&mut app).await;
++    assert_eq!(programs.runs(PLAYER).len(), 1);
++    assert_eq!(bells(&written), 1);
++}
++
++/// The player stops itself and never ends. The paused clock jumps to the
++/// time limit, so the outcome arrives only if the player was killed and
++/// reaped.
++#[tokio::test(start_paused = true)]
++async fn a_hanging_player_is_killed_and_the_bell_rings() {
++    let programs = Programs::new();
++    programs.add(PLAYER, "kill -STOP $$");
++    let (mut app, written) = programs.sound_app();
++    publish_word(&mut app, "t1", "blocked", 1);
++    let outcome = app.host_alerts.finished().await;
++    app.on_alert_outcome(outcome);
++    assert_eq!(bells(&written), 1);
++}
++
++#[tokio::test]
++async fn an_agent_switched_off_makes_no_sound() {
++    let programs = Programs::new();
++    programs.add(PLAYER, "exit 0");
++    let (mut app, written) = programs.sound_app();
++    app.shell.sound.agents.claude = AgentSoundSetting::Off;
++    block_as(&mut app, "t1", "claude");
++    block_as(&mut app, "t2", "codex");
++    finish_alert(&mut app).await;
++    assert_eq!(programs.runs(PLAYER).len(), 1, "only codex may sound");
++    assert_eq!(bells(&written), 0);
++}
++
++#[tokio::test]
++async fn the_kill_switch_silences_files_and_the_bell() {
++    let programs = Programs::new();
++    programs.add(PLAYER, "exit 0");
++    let (mut app, written) = programs.sound_app();
++    // Without a file for it, a completion would ring the bell.
++    app.shell.sound.done_path = None;
++    app.host_alerts.host.muted = true;
++    publish_word(&mut app, "t1", "working", 1);
++    publish_word(&mut app, "t1", "done", 2);
++    publish_word(&mut app, "t1", "blocked", 2);
++    app.host_alerts.host.muted = false;
++    publish_word(&mut app, "t1", "working", 3);
++    publish_word(&mut app, "t1", "blocked", 3);
++    finish_alert(&mut app).await;
++    assert_eq!(programs.runs(PLAYER).len(), 1, "only the last was audible");
++    assert_eq!(bells(&written), 0);
++}
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index 8ad270b..b585a03 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -31,6 +31,7 @@ mod focus_request;
+ mod focus_request_gates;
+ mod focus_request_reconnect;
+ mod global_menu;
++mod host_alerts;
+ mod host_images;
+ mod hyperlinks;
+ mod image_paste;
+diff --git a/crates/hc-tui/src/app/notifications.rs b/crates/hc-tui/src/app/notifications.rs
+index f7d1c5c..77ec81a 100644
+--- a/crates/hc-tui/src/app/notifications.rs
++++ b/crates/hc-tui/src/app/notifications.rs
+@@ -9,19 +9,15 @@ use super::*;
+ use crate::chrome::snapshot::ClientEndpointId;
+ use crate::chrome::status::AgentStatus;
+ use crate::config::{ToastDelivery, agent::Agent};
++use crate::sound::NotificationSound;
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::time::{Duration, Instant};
+ 
+-const MAX_QUEUED_NOTIFICATIONS: usize = 8;
++pub(super) const MAX_QUEUED_NOTIFICATIONS: usize = 8;
+ /// How long a completion alert waits for snapshot evidence before it drops.
+ const COMPLETION_EVIDENCE_GRACE: Duration = Duration::from_secs(1);
+ const COMPLETION_RECHECK_INTERVAL: Duration = Duration::from_millis(50);
+ 
+-/// `HERDR_DISABLE_SOUND`/`NEXTEST` — the reference playback kill-switch.
+-pub(super) fn sound_disabled_by_env() -> bool {
+-    std::env::var_os("HERDR_DISABLE_SOUND").is_some() || std::env::var_os("NEXTEST").is_some()
+-}
+-
+ /// The wire `SemanticNotificationKind` minus variants hc-tui never emits.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum NotificationKind {
+@@ -29,13 +25,6 @@ pub(crate) enum NotificationKind {
+     Finished,
+ }
+ 
+-/// The reference `SemanticNotificationSound`.
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub(crate) enum NotificationSound {
+-    Done,
+-    Request,
+-}
+-
+ /// The reference `SemanticNotification`, synthesized from pane status words.
+ pub(crate) struct NotificationEvent {
+     pub kind: NotificationKind,
+@@ -272,23 +261,14 @@ impl App {
+                     );
+                 }
+                 ToastDelivery::Herdr => {}
+-                ToastDelivery::Terminal | ToastDelivery::System if !suppress_external => {
+-                    // `System` falls back to the terminal OSC path — hc-tui
+-                    // has no desktop notification surface (docs/parity.md).
+-                    let message = format!(
+-                        "{}: {}",
+-                        pending.event.title,
+-                        pending.event.body.as_deref().unwrap_or_default()
++                ToastDelivery::Terminal if !suppress_external => {
++                    self.emit_terminal_notification(
++                        &pending.event.title,
++                        pending.event.body.as_deref(),
+                     );
+-                    let (title, body) = crate::terminal_notify::split_message(&message);
+-                    if let Some(bytes) = crate::terminal_notify::notification_bytes(
+-                        self.notify_backend,
+-                        self.in_tmux,
+-                        title,
+-                        body.filter(|body| !body.is_empty()),
+-                    ) {
+-                        let _ = (self.host_control)(&bytes);
+-                    }
++                }
++                ToastDelivery::System if !suppress_external => {
++                    self.emit_system_notification(pending.event.title, pending.event.body);
+                 }
+                 ToastDelivery::Terminal | ToastDelivery::System => {}
+             }
+diff --git a/crates/hc-tui/src/app/runtime.rs b/crates/hc-tui/src/app/runtime.rs
+index 3c5ad78..90fc233 100644
+--- a/crates/hc-tui/src/app/runtime.rs
++++ b/crates/hc-tui/src/app/runtime.rs
+@@ -322,6 +322,7 @@ impl App {
+                     }
+                     None => image_read_done_open = false,
+                 },
++                outcome = self.host_alerts.finished() => self.on_alert_outcome(outcome),
+                 _ = async {
+                     match wake {
+                         Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+diff --git a/crates/hc-tui/src/app/synthesize.rs b/crates/hc-tui/src/app/synthesize.rs
+index e516360..8bb7990 100644
+--- a/crates/hc-tui/src/app/synthesize.rs
++++ b/crates/hc-tui/src/app/synthesize.rs
+@@ -10,9 +10,10 @@
+ 
+ use super::*;
+ use crate::app::notifications::{
+-    NotificationEvent, NotificationKind, NotificationSound, PaneAlert, is_blocked, is_busy,
++    NotificationEvent, NotificationKind, PaneAlert, is_blocked, is_busy,
+ };
+ use crate::chrome::snapshot::ClientEndpointId;
++use crate::sound::NotificationSound;
+ use std::collections::{HashMap, HashSet};
+ use std::time::Instant;
+ 
+@@ -200,18 +201,6 @@ impl App {
+         }
+     }
+ 
+-    /// `sound.allows` + the env kill-switches, then the host bell — hc-tui's
+-    /// audio substitute (docs/parity.md).
+-    pub(super) fn emit_notification_sound(
+-        &mut self,
+-        _sound: NotificationSound,
+-        agent: Option<crate::config::agent::Agent>,
+-    ) {
+-        if self.shell.sound.allows(agent) && !super::notifications::sound_disabled_by_env() {
+-            let _ = (self.host_control)(&crate::terminal_notify::terminal_bells(1));
+-        }
+-    }
+-
+     fn known_agent(
+         &self,
+         term: &hc_proto::terminal::Terminal,
+diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
+index 4f82f5c..e926a12 100644
+--- a/crates/hc-tui/src/app/wake.rs
++++ b/crates/hc-tui/src/app/wake.rs
+@@ -54,7 +54,8 @@ pub(super) async fn recv_event(
+ /// to the wake's source instead of running every pass per wake.
+ #[derive(Clone, Copy)]
+ pub(super) enum WakeKind {
+-    /// A channel-close wake: the arm disarmed itself, nothing to do.
++    /// A channel-close wake, where the arm disarmed itself, or a finished
++    /// alert program, which touches no app state: nothing more to do.
+     None,
+     /// A UI event — key, text, paste, resize, focus or mouse.
+     Input,
+diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
+index 823521e..7fd273d 100644
+--- a/crates/hc-tui/src/chrome/mod.rs
++++ b/crates/hc-tui/src/chrome/mod.rs
+@@ -200,7 +200,7 @@ pub struct ClientShellConfig {
+     /// `[ui.toast.clipboard]` — the copied-to-clipboard card.
+     pub clipboard_toast_enabled: bool,
+     pub clipboard_toast_position: crate::config::ToastClipboardPosition,
+-    /// `[ui.sound]` — whether synthesized notification sounds ring the bell.
++    /// `[ui.sound]` — which agents' alerts sound, and with which file.
+     pub sound: crate::config::SoundConfig,
+     pub pane_borders: PaneBordersConfig,
+     pub pane_gaps: bool,
+diff --git a/crates/hc-tui/src/config/mod.rs b/crates/hc-tui/src/config/mod.rs
+index 2bb47f0..55b4693 100644
+--- a/crates/hc-tui/src/config/mod.rs
++++ b/crates/hc-tui/src/config/mod.rs
+@@ -49,7 +49,7 @@ pub use toast::{
+ };
+ 
+ use std::num::NonZeroUsize;
+-use std::path::PathBuf;
++use std::path::{Path, PathBuf};
+ 
+ use crossterm::event::KeyModifiers;
+ use serde::Deserialize;
+@@ -160,6 +160,11 @@ impl Config {
+             .chain(self.theme.diagnostics())
+             .chain(tab_bar::tab_bar_right_diagnostics(&self.ui.tab_bar_right))
+             .chain(self.invalid_sidebar_bounds_diagnostic())
++            .chain(
++                self.ui
++                    .sound
++                    .diagnostics(config_path().parent().unwrap_or(Path::new("."))),
++            )
+             .chain(self.invalid_file_link_opener_diagnostic())
+             .chain(window_title::window_title_diagnostics(
+                 &self.ui.window_title,
+diff --git a/crates/hc-tui/src/config/sound.rs b/crates/hc-tui/src/config/sound.rs
+index 40b3c07..e82e7a1 100644
+--- a/crates/hc-tui/src/config/sound.rs
++++ b/crates/hc-tui/src/config/sound.rs
+@@ -1,14 +1,13 @@
+ // Derived from herdr src/config/sound.rs (Apache-2.0).
+-//! `[ui.sound]` parsing: whether synthesized notification sounds fire,
+-//! per-agent overrides, and the reference's mp3 path fields (retained for
+-//! config compatibility; hc-tui signals sound with the host bell instead
+-//! of an audio player — see docs/parity.md).
++//! `[ui.sound]`: whether synthesized notification sounds fire, which file
++//! each one plays and the per-agent overrides.
+ 
+-use std::path::PathBuf;
++use std::path::{Path, PathBuf};
+ 
+ use serde::Deserialize;
+ 
+ use super::agent::Agent;
++use crate::sound::NotificationSound;
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+ #[serde(default)]
+@@ -71,6 +70,51 @@ impl SoundConfig {
+         }
+         !matches!(self.agents.for_agent(agent), AgentSoundSetting::Off)
+     }
++
++    /// The file for `sound`: its own path, else the shared one. Relative
++    /// paths start at `config_dir`, the config file's directory.
++    pub(crate) fn path_for(&self, sound: NotificationSound, config_dir: &Path) -> Option<PathBuf> {
++        let path = match sound {
++            NotificationSound::Done => self.done_path.as_ref(),
++            NotificationSound::Request => self.request_path.as_ref(),
++        };
++        path.or(self.path.as_ref())
++            .map(|path| config_dir.join(path))
++    }
++
++    /// The configured files that will not play, or may not: like the
++    /// reference, a file that is not an mp3 is still handed to the players.
++    pub(crate) fn diagnostics(&self, config_dir: &Path) -> Vec<String> {
++        let mut diagnostics = Vec::new();
++        for (field, path) in [
++            ("ui.sound.path", &self.path),
++            ("ui.sound.done_path", &self.done_path),
++            ("ui.sound.request_path", &self.request_path),
++        ] {
++            let Some(path) = path else {
++                continue;
++            };
++            let file = config_dir.join(path);
++            let at = format!(
++                "{field} = {} resolves to {}",
++                path.display(),
++                file.display()
++            );
++            let mp3 = file
++                .extension()
++                .is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"));
++            if !mp3 {
++                diagnostics.push(format!(
++                    "unsupported sound file format: {at}; expected an mp3 file; the terminal bell rings if no player accepts it"
++                ));
++            } else if !file.exists() {
++                diagnostics.push(format!("missing sound file: {at}; using the terminal bell"));
++            } else if !file.is_file() {
++                diagnostics.push(format!("invalid sound file: {at}; using the terminal bell"));
++            }
++        }
++        diagnostics
++    }
+ }
+ 
+ impl AgentSoundOverrides {
+@@ -193,4 +237,43 @@ claude = "on"
+         };
+         assert!(!silent.allows(Some(Agent::Claude)));
+     }
++
++    #[test]
++    fn a_specific_path_wins_and_relative_ones_start_at_the_config_directory() {
++        let sound = SoundConfig {
++            path: Some("sounds/all.mp3".into()),
++            done_path: Some("/media/done.mp3".into()),
++            ..SoundConfig::default()
++        };
++        let config_dir = Path::new("/home/user/.config/herdr");
++        assert_eq!(
++            sound.path_for(NotificationSound::Done, config_dir),
++            Some("/media/done.mp3".into())
++        );
++        assert_eq!(
++            sound.path_for(NotificationSound::Request, config_dir),
++            Some("/home/user/.config/herdr/sounds/all.mp3".into())
++        );
++        assert_eq!(
++            SoundConfig::default().path_for(NotificationSound::Done, config_dir),
++            None
++        );
++    }
++
++    #[test]
++    fn unusable_sound_files_are_reported_by_key() {
++        let config_dir = crate::test_support::TestDir::new("hctui-sound");
++        std::fs::write(config_dir.join("ok.mp3"), b"").unwrap();
++        std::fs::write(config_dir.join("chime.wav"), b"").unwrap();
++        let sound = SoundConfig {
++            path: Some("ok.mp3".into()),
++            done_path: Some("missing.mp3".into()),
++            request_path: Some("chime.wav".into()),
++            ..SoundConfig::default()
++        };
++        let diagnostics = sound.diagnostics(&config_dir);
++        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
++        assert!(diagnostics[0].starts_with("missing sound file: ui.sound.done_path"));
++        assert!(diagnostics[1].starts_with("unsupported sound file format: ui.sound.request_path"));
++    }
+ }
+diff --git a/crates/hc-tui/src/config/toast.rs b/crates/hc-tui/src/config/toast.rs
+index 77b59d8..55f2537 100644
+--- a/crates/hc-tui/src/config/toast.rs
++++ b/crates/hc-tui/src/config/toast.rs
+@@ -19,7 +19,7 @@ pub enum ToastDelivery {
+     Herdr,
+     /// An OSC 9/99 notification on the outer terminal.
+     Terminal,
+-    /// A desktop notification; hc-tui falls back to the terminal path.
++    /// A desktop notification, or the terminal path where none can show.
+     System,
+ }
+ 
+diff --git a/crates/hc-tui/src/desktop_notification.rs b/crates/hc-tui/src/desktop_notification.rs
+new file mode 100644
+index 0000000..1d516ed
+--- /dev/null
++++ b/crates/hc-tui/src/desktop_notification.rs
+@@ -0,0 +1,129 @@
++// Derived from herdr src/platform/linux.rs and src/platform/macos.rs
++// (`show_desktop_notification`) (Apache-2.0).
++//! Desktop notifications through the platform's own command: `notify-send`
++//! on Linux, `terminal-notifier` or AppleScript on macOS.
++
++use crate::alert_host::{AlertHost, succeeds};
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct DesktopNotification {
++    pub title: String,
++    pub body: Option<String>,
++}
++
++impl DesktopNotification {
++    /// Shows it; `false` when no program could.
++    pub(crate) async fn show(&self, host: &AlertHost) -> bool {
++        let commands = if cfg!(target_os = "macos") {
++            self.macos_commands()
++        } else {
++            vec![self.notify_send()]
++        };
++        for argv in commands {
++            let mut command = host.command(argv[0]);
++            command.args(&argv[1..]);
++            if succeeds(command).await {
++                return true;
++            }
++        }
++        false
++    }
++
++    /// The exact argument order is an interface: wrappers of `notify-send`
++    /// match on it. `--` keeps a title that starts with a dash a title.
++    fn notify_send(&self) -> Vec<&str> {
++        let mut command = vec![
++            "notify-send",
++            "--app-name",
++            "Herdr",
++            "--",
++            self.title.as_str(),
++        ];
++        command.extend(self.body.as_deref().filter(|body| !body.is_empty()));
++        command
++    }
++
++    /// herdr also has `terminal-notifier` activate the terminal on a click;
++    /// hc-tui's notifications have no click action.
++    fn macos_commands(&self) -> Vec<Vec<&str>> {
++        let body = self.body.as_deref().unwrap_or_default();
++        vec![
++            vec![
++                "terminal-notifier",
++                "-title",
++                self.title.as_str(),
++                "-message",
++                body,
++            ],
++            vec![
++                "/usr/bin/osascript",
++                "-e",
++                "on run argv",
++                "-e",
++                "display notification (item 2 of argv) with title (item 1 of argv)",
++                "-e",
++                "end run",
++                self.title.as_str(),
++                body,
++            ],
++        ]
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn notification(title: &str, body: Option<&str>) -> DesktopNotification {
++        DesktopNotification {
++            title: title.into(),
++            body: body.map(str::to_owned),
++        }
++    }
++
++    #[test]
++    fn notify_send_separates_option_like_titles_and_drops_an_empty_body() {
++        assert_eq!(
++            notification("-danger", Some("body")).notify_send(),
++            [
++                "notify-send",
++                "--app-name",
++                "Herdr",
++                "--",
++                "-danger",
++                "body"
++            ]
++        );
++        for body in [None, Some("")] {
++            assert_eq!(
++                notification("claude finished", body).notify_send(),
++                [
++                    "notify-send",
++                    "--app-name",
++                    "Herdr",
++                    "--",
++                    "claude finished"
++                ]
++            );
++        }
++    }
++
++    #[test]
++    fn macos_prefers_terminal_notifier_and_passes_text_as_arguments() {
++        let notification = notification("a \"quoted\" title", Some("body"));
++        let commands = notification.macos_commands();
++        assert_eq!(
++            commands[0],
++            [
++                "terminal-notifier",
++                "-title",
++                "a \"quoted\" title",
++                "-message",
++                "body"
++            ]
++        );
++        assert_eq!(commands[1][0], "/usr/bin/osascript");
++        // The text never becomes part of the script.
++        assert_eq!(commands[1][7..], ["a \"quoted\" title", "body"]);
++    }
++}
+diff --git a/crates/hc-tui/src/lib.rs b/crates/hc-tui/src/lib.rs
+index f2963c1..9e80434 100644
+--- a/crates/hc-tui/src/lib.rs
++++ b/crates/hc-tui/src/lib.rs
+@@ -6,6 +6,7 @@
+ //! through `hc-vt`, and configured bindings drive navigation. Input,
+ //! geometry and lifecycle code is separated from I/O for tests.
+ 
++mod alert_host;
+ pub mod app;
+ pub mod chrome;
+ pub mod cli;
+@@ -17,6 +18,7 @@ pub(crate) mod copy_buffer;
+ pub mod copy_mode;
+ pub(crate) mod copy_window;
+ pub mod core_start;
++mod desktop_notification;
+ pub mod diag;
+ pub(crate) mod file_links;
+ pub mod host;
+@@ -35,6 +37,7 @@ pub mod raw_input;
+ pub mod reader;
+ pub mod selection;
+ pub mod sidebar;
++mod sound;
+ pub mod term;
+ pub mod terminal_modes;
+ pub mod terminal_notify;
+diff --git a/crates/hc-tui/src/sound.rs b/crates/hc-tui/src/sound.rs
+new file mode 100644
+index 0000000..a9d2e32
+--- /dev/null
++++ b/crates/hc-tui/src/sound.rs
+@@ -0,0 +1,82 @@
++// Derived from herdr src/sound.rs (Apache-2.0).
++//! Plays a configured notification sound file with an audio player of the
++//! client's machine. herdr's compiled-in sounds are not carried over, as
++//! their origin is not stated: an alert without a file rings the terminal
++//! bell (docs/parity.md).
++
++use std::path::Path;
++
++use crate::alert_host::{AlertHost, succeeds};
++
++/// The reference `Sound`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum NotificationSound {
++    /// The agent finished its work.
++    Done,
++    /// The agent needs a person.
++    Request,
++}
++
++struct AudioPlayer {
++    program: &'static str,
++    args: &'static [&'static str],
++}
++
++const MACOS_PLAYERS: &[AudioPlayer] = &[AudioPlayer {
++    program: "afplay",
++    args: &[],
++}];
++
++/// Never bare `aplay`: it does not decode mp3 and plays the bytes as noise.
++const LINUX_PLAYERS: &[AudioPlayer] = &[
++    AudioPlayer {
++        program: "paplay",
++        args: &[],
++    },
++    AudioPlayer {
++        program: "pw-play",
++        args: &[],
++    },
++    AudioPlayer {
++        program: "ffplay",
++        args: &["-nodisp", "-autoexit", "-loglevel", "quiet"],
++    },
++    AudioPlayer {
++        program: "mpg123",
++        args: &["-q"],
++    },
++    AudioPlayer {
++        program: "mpv",
++        args: &["--no-video", "--really-quiet"],
++    },
++];
++
++/// Tries the players in order until one exits 0. That one is trusted: a
++/// player that chose to stay silent and exits 0 has handled the sound.
++/// `false` when none did.
++pub(crate) async fn play(host: &AlertHost, path: &Path) -> bool {
++    let players = if cfg!(target_os = "macos") {
++        MACOS_PLAYERS
++    } else {
++        LINUX_PLAYERS
++    };
++    for player in players {
++        let mut command = host.command(player.program);
++        command.args(player.args).arg(path);
++        if succeeds(command).await {
++            return true;
++        }
++    }
++    false
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn linux_players_are_the_mp3_capable_ones_in_the_reference_order() {
++        let programs: Vec<_> = LINUX_PLAYERS.iter().map(|p| p.program).collect();
++        assert_eq!(programs, ["paplay", "pw-play", "ffplay", "mpg123", "mpv"]);
++    }
++}
+diff --git a/docs/parity.md b/docs/parity.md
+index e3c4a69..6cac13a 100644
+--- a/docs/parity.md
++++ b/docs/parity.md
+@@ -814,12 +814,15 @@ Everything else on the compared surfaces still diffs normally.
+   visible card/banner, OSC 9/99 bytes and `prefix+o` focus are byte/frame
+   identical; only the trigger evidence is a word diff instead of a server
+   event.
+-- **Notification sound as a host bell.** The reference plays `done.mp3` /
+-  `request.mp3` (or configured paths) through an audio player; hc-tui has no
+-  audio surface and writes a single BEL to the outer terminal per accepted
+-  sound request. `[ui.sound]` gating, per-agent overrides and the
+-  `HERDR_DISABLE_SOUND`/`NEXTEST` kill-switches match the reference; the mp3
+-  path fields parse but are never opened.
++- **No built-in notification sounds.** `[ui.sound]` `path`, `done_path` and
++  `request_path` play through the reference's players in its order, with the
++  same path resolution, 15-second limit, per-agent overrides and
++  `HERDR_DISABLE_SOUND`/`NEXTEST` kill-switches. The reference also compiles
++  in a `done.mp3` and a `request.mp3`; its repository does not say where
++  those recordings come from, so hc-tui does not ship them. Where the
++  reference would play one — no path configured, or no player could play the
++  file — hc-tui writes a single BEL to the outer terminal. A ninth sound
++  while eight are still playing is dropped; the reference has no limit.
+ - **Terminal bell accounting.** hc's core has no `TerminalBell` message, so
+   hc-tui counts BEL bytes inside its VT emulator and forwards them to the
+   host in 64-byte chunks. The wire effect is identical to the reference's
+@@ -848,10 +851,14 @@ Everything else on the compared surfaces still diffs normally.
+   through `insert_copy_search_text`, exactly like the reference's Paste
+   arm; the image-paste key is also consumed inside copy mode rather
+   than pasting into the pane.
+-- **`system` delivery falls back to terminal.** hc-tui has no desktop
+-  notification integration, so `delivery = "system"` writes the same OSC
+-  9/99 sequence as `terminal`. `off` still synthesizes (and suppresses
+-  output), `herdr` renders the card/banner.
++- **`system` delivery has a terminal fallback.** `delivery = "system"` runs
++  the reference's commands with its exact arguments: `notify-send` on Linux,
++  `terminal-notifier` or AppleScript on macOS. The reference shows nothing
++  when there is no desktop session or the command is missing or fails;
++  hc-tui then writes the OSC 9/99 sequence of `terminal`. It also waits for
++  the command off the event loop and kills it after 15 seconds, where the
++  reference blocks its client. Clicking a notification does nothing on any
++  platform; the reference activates the terminal through `terminal-notifier`.
+ - **`[ui.toast.clipboard]` and extra kinds.** The clipboard toast section
+   is implemented: a successful nonempty copy shows the `copied to
+   clipboard` card at the configured `position` for the reference's fixed
+diff --git a/docs/runtime.md b/docs/runtime.md
+index bc93b09..af219e2 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -282,6 +282,37 @@ Limits of this first version:
+   the number of placements. The 64 MiB limit applies once an image is stored.
+ - Scrolling an image out of view frees its upload; scrolling back sends it again.
+ 
++## Desktop notifications and sounds
++
++With `[ui.toast] delivery = "system"`, hc-tui shows agent notifications on the desktop. On Linux it runs
++`notify-send --app-name Herdr -- <title> [<body>]`; on macOS `terminal-notifier` when installed, else AppleScript.
++When there is no desktop session (neither `DISPLAY` nor `WAYLAND_DISPLAY` is set), or the command is missing or fails,
++the notification goes to the terminal instead, as with `delivery = "terminal"`.
++
++`[ui.sound]` plays your own files:
++
++```toml
++[ui.sound]
++done_path = "sounds/done.mp3"        # an agent finished
++request_path = "sounds/request.mp3"  # an agent needs you
++# path = "sounds/alert.mp3"          # either, where the specific one is not set
++
++[ui.sound.agents]
++codex = "off"
++```
++
++- A relative path starts at the folder of the config file. Use mp3: a file of another type, or a missing one, is
++  reported as a config diagnostic at startup. A file of another type is still handed to the players.
++- On Linux the first of `paplay`, `pw-play`, `ffplay`, `mpg123` and `mpv` that exits 0 has played the sound; on macOS
++  it is `afplay`. A player still running after 15 seconds is stopped and counts as failed.
++- hc-tui has no built-in sounds. With no file configured, or when no player could play it, the terminal bell rings.
++- `HERDR_DISABLE_SOUND` in hc-tui's environment turns off both the files and the bell.
++
++Except for AppleScript, these programs are found by name through `PATH`, so a wrapper placed earlier in it can filter
++alerts. One that stays silent and exits 0 has handled the alert: hc-tui neither rings the bell nor tries another
++program. The programs run on the machine hc-tui runs on, also with `--remote`. They never touch the screen or hold up
++the client.
++
+ ## Diagnostics snapshot
+ 
+ Set `HC_TUI_DIAG=<path>` when starting the client to make it explain itself.
