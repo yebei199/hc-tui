@@ -17,7 +17,8 @@ membership. Missing members join saved trees, stale/cross-tab members are pruned
 for display, and closed records suppress the matching inventory incarnation.
 
 Each edit reads the latest document and uses versioned `doc.set`. Explicit CAS
-conflicts reread and reapply the intention, up to eight attempts. Concurrent
+conflicts reread and reapply the intention for up to three seconds, with random,
+growing pauses (100 ms at most) so that many writers do not keep colliding. Concurrent
 splits and unrelated opaque fields survive. Split drags carry the original
 topology so a collapsed tree cannot redirect a positional path. On a mismatch,
 the drag checks extra leaves in the saved tree with `terminal.get` on each CAS
@@ -35,6 +36,18 @@ closed workspace from one another client has just placed. Ids are therefore
 never removed from `spaces`. A list grows by one id for each workspace that was
 open during some move on its machine and one for each promotion, with no upper
 bound; ids without a workspace are ignored for display.
+
+A program that ends by itself leaves its pane in the stored tree. The next edit
+or creation removes it in the same write.
+It asks the core about every stored pane its client does not know, the edited
+tab first, for at most half a second per attempt, and removes only those the
+core reports as removed: a core never gives a terminal number out twice, so they
+cannot come back. Finished and kept terminals can, and the panes of a machine that
+is not connected or does not answer may be alive; all of them stay. A tab without
+a pane is dropped too, with its place in the order, and so is a workspace without a
+tab, with its name, but only when hc-tui generated the identity (32 hex digits).
+A tab or workspace labelled by hand (`herdr.tab=tests`) keeps its name and
+position for the next terminal with that label.
 
 **External focus requests (hc-tui only).** A program in the session can move
 focus by writing a `schema: 1` request with a new, non-empty string `id` to the

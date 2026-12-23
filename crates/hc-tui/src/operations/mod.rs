@@ -1,10 +1,12 @@
 //! Bounded, owned RPC work. Only CAS conflicts rebase and retry; ambiguous
 //! writes and terminal creation are never automatically replayed.
 mod adoption;
+mod backoff;
 mod default_workspace;
 mod edit;
 mod herdr_app;
 mod keep;
+mod prune;
 mod rebase;
 mod rpc;
 mod rpc_actions;
@@ -13,6 +15,7 @@ mod worktree;
 mod worktree_submodules;
 
 use crate::structure::Document;
+pub(crate) use backoff::Backoff;
 pub use edit::{Change, Edit, LocalLayoutEffect, tab_key};
 use hc_proto::{terminal::RunParams, watch::OpenRpc};
 pub use space_order::SpaceMove;

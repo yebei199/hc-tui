@@ -156,6 +156,7 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
                 space: space_key.into(),
                 fallback: crate::structure::Tree::pane("pending-created-terminal"),
                 incarnations: BTreeMap::new(),
+                occupied: BTreeSet::new(),
                 change: Change::NewTab {
                     terminal: String::new(),
                     name: String::new(),
