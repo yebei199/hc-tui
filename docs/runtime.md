@@ -278,10 +278,25 @@ Limits of this first version:
 - **No history for a late viewer.** The core keeps no pixels, so a client that attaches later does not see images
   drawn earlier, and each client shows only what it was attached for. With several viewers every one answers and
   draws on its own.
-- **Memory.** Each pane's VT keeps up to 64 MiB of image data per screen (the primary and the alternate screen count
-  separately), and a decoded PNG may not exceed 64 MiB. The limit does not cap the transient buffers: a chunked
-  upload while it arrives (up to 16 MiB per command) and the base64 text hc-tui builds when it sends an image to the
-  host. Cached observers keep their images too.
+- **Memory.** Each pane's VT keeps up to 320 MB of decoded image data per screen (the primary and the alternate screen
+  count separately), Ghostty's own default, and drops the oldest image past it. A 3200x2000 screenshot decodes to
+  25.6 MB, so twelve fit; programs such as Claude Code send a picture once, so a dropped one does not come back. Memory
+  is used only for images a program has sent. All hidden panes (other tabs, panes a zoomed one covers) together keep at
+  most 1 GiB: past it, the pane hidden longest loses all its images, then the next, until the rest fits. Its text stays,
+  and it stores images again as soon as the program draws. hc-tui checks this when a pane is hidden and when a hidden
+  pane's images change. Panes on screen are never touched.
+
+  The worst case therefore depends on the panes on screen, not on how many are cached:
+
+  | Panes with images | On screen | One screen each | Primary and alternate screen full |
+  | --- | --- | --- | --- |
+  | 35 or 64 | 1 | 1.4 GB | 1.7 GB |
+  | 35 or 64 | 4 | 2.4 GB | 3.6 GB |
+
+  A decoded PNG may not exceed 64 MiB. The limits do not cap the transient buffers: a chunked upload while it arrives (up
+  to 16 MiB per command) and the base64 text hc-tui builds when it sends an image to the host.
+- **Slow viewers.** The core queues at most 4 MiB of output for a viewer. One that falls further behind gets a text
+  repaint instead of the backlog, so an image inside that backlog never arrives.
 - **Sizes.** hc-tui always sends a placement with a size in whole cells (`c`, `r`), so an image smaller than one cell
   grows to a cell. A placement cropped at the top is cut by whole cell rows, which ignores a pixel height that is not
   a multiple of the cell height and the placement's `Y` offset. herdr 0.9.5 does the same.
@@ -291,7 +306,7 @@ Limits of this first version:
 - **Equal `z`.** libghostty yields placements in hash order of their image ids. hc-tui gives host ids in that order,
   so two overlapping placements with the same `z` can stack differently from the program's own image ids.
 - **In-flight upload size.** libghostty-vt exposes no limit for the chunks of one upload while they accumulate, nor for
-  the number of placements. The 64 MiB limit applies once an image is stored.
+  the number of placements. The 320 MB limit applies once an image is stored.
 - Scrolling an image out of view frees its upload; scrolling back sends it again.
 
 ## Desktop notifications and sounds

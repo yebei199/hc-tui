@@ -15,7 +15,24 @@ fn visit(app: &mut App, id: &str) {
     app.sync_observers();
 }
 
-async fn serve_observer(
+/// Every attach `app` opens from now on, with the fake core it talks to.
+pub(super) fn accept_attaches(
+    app: &mut App,
+    capacity: usize,
+) -> mpsc::Receiver<(testcore::FakeCore, hc_proto::terminal::AttachParams)> {
+    let (accepted, requests) = mpsc::channel(capacity);
+    app.open_attach = Arc::new(move |params| {
+        let accepted = accepted.clone();
+        Box::pin(async move {
+            let (core, read, write) = testcore::pair(64 * 1024);
+            accepted.send((core, params.clone())).await.unwrap();
+            Attach::open(read, write, None, &params).await
+        })
+    });
+    requests
+}
+
+pub(super) async fn serve_observer(
     requests: &mut mpsc::Receiver<(testcore::FakeCore, hc_proto::terminal::AttachParams)>,
     terminal: &str,
     channel: u32,
@@ -35,7 +52,7 @@ async fn serve_observer(
     (core, params)
 }
 
-async fn drive_until_fresh_paint(app: &mut App, id: &str) {
+pub(super) async fn drive_until_fresh_paint(app: &mut App, id: &str) {
     timeout(testcore::DEADLINE, async {
         while !app.observers[id].has_fresh_paint() {
             let event = app.pane_rx.recv().await.expect("pane event channel");
@@ -53,15 +70,7 @@ async fn evicted_observer_closes_its_attach_and_a_revisit_repaints_history() {
     let ids: Vec<String> = (1..=(cap + 2)).map(|n| format!("t{n}")).collect();
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let mut app = app_with(&refs);
-    let (accepted, mut requests) = mpsc::channel(cap + 16);
-    app.open_attach = Arc::new(move |params| {
-        let accepted = accepted.clone();
-        Box::pin(async move {
-            let (core, read, write) = testcore::pair(64 * 1024);
-            accepted.send((core, params.clone())).await.unwrap();
-            Attach::open(read, write, None, &params).await
-        })
-    });
+    let mut requests = accept_attaches(&mut app, cap + 16);
     visit(&mut app, "t1");
     let (mut core1, _) = serve_observer(&mut requests, "t1", 7).await;
     core1
