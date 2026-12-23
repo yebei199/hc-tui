@@ -595,6 +595,10 @@ Everything else on the compared surfaces still diffs normally.
   `TERM_PROGRAM` for panes, which `hc` owns. Without host support or with `kitty_graphics = false`, a pane's VT stores
   no images and answers image queries as unsupported. See [runtime](runtime.md#inline-images-kitty-graphics).
 
+- **A plain-text URL ends at CJK text.** herdr 0.9.5 runs a bare URL on until whitespace. hc-tui also ends it at CJK and
+  Hangul characters, General Punctuation, CJK compatibility and fullwidth forms, and the middle dot, because CJK prose
+  follows a URL without a space. See [keys](keys.md).
+
 - **Mobile placeholder row.** The active-machine banner (herdr
   `endpoint_notices.rs`) and the "Select a connected machine." placeholder
   (herdr `composition.rs`) match herdr 0.9.5 on desktop: with no snapshot the

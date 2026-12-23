@@ -154,6 +154,40 @@ fn plain_text_file_paths_extract_ranges_columns_and_ignore_non_paths() {
 }
 
 #[test]
+fn cjk_punctuation_ends_a_path_and_cjk_letters_stay_in_it() {
+    for (class, text) in [
+        ("curly quotes", "\u{201c}src/main.rs:12\u{201d}"),
+        ("single quotes", "\u{2018}src/main.rs:12\u{2019}"),
+        (
+            "em dash",
+            "src/main.rs:12\u{2014}\u{2014}\u{4e0b}\u{4e00}\u{53e5}",
+        ),
+        ("ellipsis", "src/main.rs:12\u{2026}\u{2026}"),
+        ("full stop", "src/main.rs:12\u{3002}\u{540e}\u{9762}"),
+        ("angle brackets", "\u{3008}src/main.rs:12\u{3009}"),
+        ("tortoise shell brackets", "\u{3014}src/main.rs:12\u{3015}"),
+        (
+            "fullwidth square brackets",
+            "\u{ff3b}src/main.rs:12\u{ff3d}",
+        ),
+    ] {
+        let link = file_link_at_byte(text, text.find("main").unwrap());
+        assert_eq!(
+            link.map(|link| (link.path, link.line)),
+            Some(("src/main.rs".into(), Some(12))),
+            "{class}"
+        );
+    }
+
+    // Han letters, a middle dot, a wave dash and a fullwidth underscore are
+    // ordinary characters of a file name.
+    let name = "docs/\u{4e2d}\u{6587}\u{b7}\u{7b2c}1\u{ff5e}3\u{7ae0}\u{ff3f}v2.md";
+    let line = format!("\u{89c1}\u{ff1a}{name}\u{3002}");
+    let link = file_link_at_byte(&line, line.find("docs").unwrap());
+    assert_eq!(link.map(|link| link.path).as_deref(), Some(name));
+}
+
+#[test]
 fn resolve_pane_link_prefers_osc8_and_handles_wrapped_lines() {
     let mut vt = hc_vt::Vt::new(24, 6, 1024);
     vt.feed(b"\x1b]8;;file:///work/docs/SKILL.md#L53-L67\x1b\\#L53-L67\x1b]8;;\x1b\\\r\n");
