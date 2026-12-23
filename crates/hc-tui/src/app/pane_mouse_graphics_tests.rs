@@ -199,6 +199,33 @@ async fn a_placeholder_image_is_placed_without_its_placeholder_glyphs() {
 }
 
 #[tokio::test]
+async fn a_quiet_png_upload_reaches_the_host_as_its_decoded_pixels() {
+    // The picture of `PIXELS_B64` as a PNG file, encoded outside the code
+    // under test and sent the way agents do: `q=2`, in chunks.
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP4z8DwHwyBNBgAAEnICff5q7YNAAAAAElFTkSuQmCC";
+    let png_vt = || {
+        let mut vt = hc_vt::Vt::new(60, 10, 1 << 16);
+        vt.enable_kitty_graphics().unwrap();
+        vt.set_cell_px(10, 20);
+        let (first, rest) = PNG_B64.split_at(64);
+        vt.feed(&apc("a=T,f=100,i=7,c=4,r=2,q=2,m=1", first));
+        vt.feed(&apc("m=0", rest));
+        vt
+    };
+    let (mut app, _) = routing_app_with(&["t1"], &png_vt, |shell| shell.kitty_graphics = true);
+    app.host_kitty_graphics = Some(true);
+    let mut term = term();
+    let out = frame(&mut app, &mut term);
+    assert!(
+        out.starts_with(&format!(
+            "\x1b_Ga=t,t=d,f=32,s=2,v=2,i=10000,q=2,m=0;{PIXELS_B64}\x1b\\"
+        )),
+        "{out:?}"
+    );
+    assert!(out.contains("a=p,i=10000,p=1,c=4,r=2,"), "{out:?}");
+}
+
+#[tokio::test]
 async fn a_remote_machines_pane_shows_its_image_like_a_local_one() {
     // The picture arrives in the pane's output stream, so where the
     // program runs does not matter; only the host terminal draws it.

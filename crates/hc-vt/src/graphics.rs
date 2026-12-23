@@ -16,8 +16,11 @@ use crate::ffi;
 use crate::placeholders::VirtualPlacement;
 use crate::vt::Vt;
 
-/// Bytes of image data one pane keeps (all images of one screen).
-const STORAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+/// Bytes of decoded image data one pane keeps (all images of one screen);
+/// past it the oldest image goes. Ghostty's own default. A 3200x2000
+/// screenshot is 25.6 MB of RGBA and Claude Code sends each picture once, so
+/// an evicted one never returns: 64 MiB held two, this holds twelve.
+const STORAGE_LIMIT_BYTES: u64 = 320 * 1000 * 1000;
 /// Largest APC sequence the parser accepts: a direct upload of a big
 /// image arrives as one logical command.
 const APC_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -86,19 +89,12 @@ impl Vt {
     /// Accept kitty graphics commands from the program.
     pub fn enable_kitty_graphics(&mut self) -> Result<(), Error> {
         crate::png_decode::install_once();
-        let limit = STORAGE_LIMIT_BYTES;
+        self.set_image_storage_limit(STORAGE_LIMIT_BYTES)?;
         let apc = APC_MAX_BYTES;
-        unsafe {
-            for (opt, value) in [
-                (
-                    ffi::OPT_KITTY_IMAGE_STORAGE_LIMIT,
-                    (&raw const limit).cast::<c_void>(),
-                ),
-                (ffi::OPT_APC_MAX_BYTES, (&raw const apc).cast()),
-                (ffi::OPT_APC_MAX_BYTES_KITTY, (&raw const apc).cast()),
-            ] {
-                check(ffi::ghostty_terminal_set(self.raw, opt, value))?;
-            }
+        for opt in [ffi::OPT_APC_MAX_BYTES, ffi::OPT_APC_MAX_BYTES_KITTY] {
+            check(unsafe {
+                ffi::ghostty_terminal_set(self.raw, opt, (&raw const apc).cast::<c_void>())
+            })?;
         }
         // Placement sizes need the terminal's pixel geometry, which a new
         // terminal only learns from a resize with a cell size.
@@ -119,16 +115,62 @@ impl Vt {
     /// Stop accepting kitty graphics: stored images go and programs see a
     /// terminal without image support again.
     pub fn disable_kitty_graphics(&mut self) -> Result<(), Error> {
-        let none: u64 = 0;
+        self.set_image_storage_limit(0)?;
+        self.kitty_graphics = false;
+        Ok(())
+    }
+
+    /// Frees the images of both screens, an unfinished upload included, and
+    /// keeps accepting new ones.
+    pub fn clear_kitty_images(&mut self) -> Result<(), Error> {
+        if !self.kitty_graphics {
+            return Ok(());
+        }
+        // The library frees everything at a limit of zero.
+        self.set_image_storage_limit(0)?;
+        self.set_image_storage_limit(STORAGE_LIMIT_BYTES)
+    }
+
+    fn set_image_storage_limit(&mut self, bytes: u64) -> Result<(), Error> {
         check(unsafe {
             ffi::ghostty_terminal_set(
                 self.raw,
                 ffi::OPT_KITTY_IMAGE_STORAGE_LIMIT,
-                (&raw const none).cast(),
+                (&raw const bytes).cast(),
             )
-        })?;
-        self.kitty_graphics = false;
-        Ok(())
+        })
+    }
+
+    /// Bytes of decoded images both screens hold. Visits every scrollback
+    /// page, so ask only when [`Self::kitty_generation`] moved.
+    pub fn kitty_image_bytes(&self) -> u64 {
+        let mut usage = ffi::MemoryUsage {
+            size: size_of::<ffi::MemoryUsage>(),
+            ..Default::default()
+        };
+        let rc = unsafe {
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_MEMORY_USAGE, (&raw mut usage).cast())
+        };
+        if rc != ffi::SUCCESS {
+            return 0;
+        }
+        usage.primary_image_bytes + usage.alternate_image_bytes
+    }
+
+    /// A stamp of the active screen's images: it moves whenever an image or
+    /// placement is added, changed or removed, and differs between screens.
+    pub fn kitty_generation(&self) -> u64 {
+        let mut generation = 0u64;
+        let read = self.kitty_graphics_handle().and_then(|graphics| {
+            check(unsafe {
+                ffi::ghostty_kitty_graphics_get(
+                    graphics,
+                    ffi::KG_GENERATION,
+                    (&raw mut generation).cast(),
+                )
+            })
+        });
+        if read.is_ok() { generation } else { 0 }
     }
 
     /// Pushes the cell pitch into the terminal's pixel geometry. A new

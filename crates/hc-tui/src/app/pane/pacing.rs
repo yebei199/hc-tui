@@ -34,18 +34,22 @@ const MARKER_TAIL: usize = 7;
 /// withheld share.
 const SIZE_LEASE_CREDIT_STEP: usize = hc_proto::frame::INITIAL_CREDIT as usize / 4;
 
-/// The pane's pacing state: `off_tab` arrives from `App::sync_observers`
-/// each pass; `tx` carries the effective flag — off-tab AND painted —
+/// The pane's pacing state: `off_tab_since` follows what
+/// `App::sync_observers` reports each pass; `tx` carries the effective flag — off-tab AND painted —
 /// to the attach actor's forward loop.
 pub(super) struct Pacing {
-    off_tab: bool,
+    /// When the pane left the visible set; `None` inside it.
+    off_tab_since: Option<Instant>,
     tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for Pacing {
     fn default() -> Self {
         let (tx, _rx) = tokio::sync::watch::channel(false);
-        Pacing { off_tab: false, tx }
+        Pacing {
+            off_tab_since: None,
+            tx,
+        }
     }
 }
 
@@ -54,21 +58,32 @@ impl Pacing {
     pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
         self.tx.subscribe()
     }
+
+    pub(super) fn off_tab_since(&self) -> Option<Instant> {
+        self.off_tab_since
+    }
 }
 
 impl Pane {
     /// `App::sync_observers` marks observers outside the visible set;
-    /// visible observers are rendered surfaces and stay live.
-    pub(crate) fn set_off_tab(&mut self, off_tab: bool) {
-        self.pacing.off_tab = off_tab;
+    /// visible observers are rendered surfaces and stay live. `true` when
+    /// the pane has just been hidden.
+    pub(crate) fn set_off_tab(&mut self, off_tab: bool) -> bool {
+        let hidden_now = off_tab && self.pacing.off_tab_since.is_none();
+        if hidden_now {
+            self.pacing.off_tab_since = Some(Instant::now());
+        } else if !off_tab {
+            self.pacing.off_tab_since = None;
+        }
         self.sync_pacing();
+        hidden_now
     }
 
     /// The effective flag: off-tab AND first paint complete. A pane
     /// still waiting on `?9001`/repaint stays unpaced so initial paint
     /// and resize recovery never stall on a flush window.
     pub(super) fn sync_pacing(&self) {
-        let want = self.pacing.off_tab && self.has_fresh_paint();
+        let want = self.pacing.off_tab_since.is_some() && self.has_fresh_paint();
         self.pacing.tx.send_if_modified(|cur| {
             let changed = *cur != want;
             *cur = want;

@@ -13,9 +13,11 @@ pub type PlacementIterator = *mut c_void;
 pub const OPT_APC_MAX_BYTES: i32 = 19;
 pub const OPT_APC_MAX_BYTES_KITTY: i32 = 20;
 pub const DATA_KITTY_GRAPHICS: i32 = 30;
+pub const DATA_MEMORY_USAGE: i32 = 42;
 
 // GhosttyKittyGraphicsData.
 pub const KG_PLACEMENT_ITERATOR: i32 = 1;
+pub const KG_GENERATION: i32 = 2;
 
 // GhosttyKittyGraphicsPlacementData.
 pub const PL_IMAGE_ID: i32 = 1;
@@ -44,6 +46,26 @@ pub const FORMAT_RGBA: i32 = 1;
 
 // GhosttySysOption.
 pub const SYS_OPT_DECODE_PNG: i32 = 1;
+
+/// `GhosttyTerminalMemoryUsage` (sized struct).
+#[repr(C)]
+#[derive(Default)]
+pub struct MemoryUsage {
+    pub size: usize,
+    pub compression_supported: bool,
+    pub primary_pages: u64,
+    pub primary_virtual_bytes: u64,
+    pub primary_resident_bytes: u64,
+    pub primary_compressed_pages: u64,
+    pub primary_compressed_bytes: u64,
+    pub primary_image_bytes: u64,
+    pub alternate_pages: u64,
+    pub alternate_virtual_bytes: u64,
+    pub alternate_resident_bytes: u64,
+    pub alternate_compressed_pages: u64,
+    pub alternate_compressed_bytes: u64,
+    pub alternate_image_bytes: u64,
+}
 
 /// `GhosttyKittyGraphicsPlacementRenderInfo` (sized struct).
 #[repr(C)]

@@ -157,6 +157,7 @@ impl App {
             observers: Default::default(),
             size_leases: Default::default(),
             observer_mru: Default::default(),
+            hidden_image_limit: image_budget::HIDDEN_IMAGE_BYTES,
             layout_seen: None,
             sizing: sizing::SizingState::new(),
             focus_request_core_id: None,

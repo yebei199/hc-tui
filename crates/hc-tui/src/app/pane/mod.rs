@@ -36,6 +36,7 @@ mod repaint;
 mod resize_echo;
 mod sizing;
 mod staging;
+mod stored_images;
 mod tasks;
 mod warm_images;
 
@@ -170,6 +171,8 @@ pub struct Pane {
     /// `terminal.kitty_graphics` — whether the VT this pane builds stores
     /// images. Off, programs see a terminal without image support.
     kitty_graphics: bool,
+    /// The VT's image stamp when the image budget last looked.
+    image_generation: u64,
     /// Synchronized-output frames: bytes between `2026h` and `2026l` are
     /// held here until the frame closes, so the VT never shows half of
     /// one.
@@ -232,6 +235,7 @@ impl Pane {
             scrollback_bytes: crate::config::DEFAULT_SCROLLBACK_LIMIT_BYTES,
             attach_history: crate::config::DEFAULT_ATTACH_HISTORY_LINES,
             kitty_graphics: false,
+            image_generation: 0,
             sync_output: sync_output::SyncOutput::default(),
             attaches: 0,
         }

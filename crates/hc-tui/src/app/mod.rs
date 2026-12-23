@@ -50,6 +50,7 @@ mod global_menu;
 mod help;
 mod host;
 mod host_alerts;
+mod image_budget;
 mod image_paste;
 mod init;
 pub(crate) mod input;
@@ -247,6 +248,8 @@ pub struct App {
     observers: std::collections::BTreeMap<String, pane::Pane>,
     size_leases: std::collections::BTreeMap<String, pane::Pane>,
     observer_mru: std::collections::VecDeque<String>,
+    /// Image bytes all hidden panes may hold together.
+    hidden_image_limit: u64,
     layout_seen: Option<(String, u64)>,
     sizing: sizing::SizingState,
     focus_request_core_id: Option<String>,

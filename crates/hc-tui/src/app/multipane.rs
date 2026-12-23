@@ -185,8 +185,12 @@ impl App {
         // Off-tab observers pace their DATA onto the shared flush grid;
         // visible ones are rendered surfaces and stay live.
         let visible = self.visible_panes();
+        let mut hid_a_pane = false;
         for (id, pane) in &mut self.observers {
-            pane.set_off_tab(!visible.iter().any(|v| v == id));
+            hid_a_pane |= pane.set_off_tab(!visible.iter().any(|v| v == id));
+        }
+        if hid_a_pane {
+            self.trim_hidden_images();
         }
     }
 
@@ -281,6 +285,9 @@ impl App {
                 return visible_pane_event(pane, event, now);
             }
             pane.on_event(event, now);
+            if pane.take_images_changed() {
+                self.trim_hidden_images();
+            }
         }
         false
     }
@@ -314,12 +321,17 @@ impl App {
             dirty |= peek.pane.fire_retry(now);
         }
         let visible = self.visible_panes();
+        let mut hidden_images_changed = false;
         for (id, pane) in self.observers.iter_mut() {
             if visible.iter().any(|pane_id| pane_id == id) {
                 dirty |= pane.fire_retry(now);
-            } else {
-                pane.fire_retry(now);
+            } else if pane.fire_retry(now) {
+                // A timed-out synchronized frame may have carried an image.
+                hidden_images_changed |= pane.take_images_changed();
             }
+        }
+        if hidden_images_changed {
+            self.trim_hidden_images();
         }
         for pane in self.size_leases.values_mut() {
             pane.fire_retry(now);
