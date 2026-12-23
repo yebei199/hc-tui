@@ -13,6 +13,10 @@ All notable changes to hc-tui are documented here. The format follows
 - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
 - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
 
+### Changed
+
+- A label given to a pane by hand now names it before the title its program reports, in the sidebar's `pane` token, on the pane border and in `workspace_tab_rows` agent rows, as the navigator already did. herdr 0.9.5 shows the reported title first there. Panes without a label and hidden workers are unchanged.
+
 ### Fixed
 
 - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.

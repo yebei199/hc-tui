@@ -345,10 +345,10 @@ pub(crate) fn agent_row(
             workspace: naming.workspace.unwrap_or(&workspace.label),
             tab: tab_label.filter(|_| !naming.hide_tab),
             pane: naming.pane_and_titles.or_else(|| {
-                agent
-                    .title
-                    .as_deref()
-                    .or_else(|| pane.and_then(|pane| pane.label.as_deref()))
+                super::pane_name::pane_name(
+                    pane.and_then(|pane| pane.label.as_deref()),
+                    agent.title.as_deref(),
+                )
             }),
             agent_label,
             terminal_title: naming.pane_and_titles.or(agent.terminal_title.as_deref()),

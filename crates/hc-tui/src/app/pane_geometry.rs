@@ -140,7 +140,8 @@ pub(crate) fn pane_inner(app: &mut App, cols: u16, rows: u16) -> Rect {
     inner_for(pane, info, app.shell.pane_scrollbars).0
 }
 
-// Derived from herdr src/terminal/state.rs::border_label (Apache-2.0).
+// Derived from herdr src/terminal/state.rs::border_label (Apache-2.0); the order
+// of label and reported title is hc-tui's own (`chrome::pane_name`).
 pub(super) fn border_label(app: &App, id: &str) -> Option<String> {
     let agent = app
         .projection
@@ -158,15 +159,15 @@ pub(super) fn border_label(app: &App, id: &str) -> Option<String> {
             .map(|s| crate::sidebar::clean(&s.title))
             .filter(|s| !s.is_empty()),
     };
-    reported_title
-        .or_else(|| {
-            app.projection
-                .snapshot
-                .panes
-                .iter()
-                .find(|p| p.pane_id == id)
-                .and_then(|p| p.label.clone())
-        })
+    let label = app
+        .projection
+        .snapshot
+        .panes
+        .iter()
+        .find(|p| p.pane_id == id)
+        .and_then(|p| p.label.as_deref());
+    crate::chrome::pane_name::pane_name(label, reported_title.as_deref())
+        .map(str::to_owned)
         .or_else(|| {
             app.shell
                 .show_agent_labels_on_pane_borders

@@ -50,6 +50,7 @@ pub(crate) mod navigator;
 pub(crate) mod navigator_render;
 pub(crate) mod notice_render;
 pub mod palette;
+pub(crate) mod pane_name;
 pub mod panes;
 pub mod panes_draw;
 pub(crate) mod popup_frame;
