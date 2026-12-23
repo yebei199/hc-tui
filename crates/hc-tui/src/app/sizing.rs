@@ -92,6 +92,11 @@ impl SizingState {
         }
     }
 
+    /// Whether the user, or a program on their behalf, ever chose a focus.
+    pub(super) fn chose_focus(&self) -> bool {
+        self.local_focus_epoch > 0
+    }
+
     /// Authorizes a specific terminal (new tab/workspace/split, kept worker,
     /// or local zoom target) to claim PTY size immediately on its next open.
     pub(super) fn authorize_claim_terminal(&mut self, terminal: &str) {

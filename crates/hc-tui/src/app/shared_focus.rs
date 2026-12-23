@@ -65,11 +65,16 @@ impl App {
     }
 
     /// Restores the last shared `document.focus` once during initial startup
-    /// when this client has no focused pane yet. Once focused, each client
-    /// keeps its own independent focus while still synchronizing shared
-    /// workspace, tab, split, order, and zoom structure.
+    /// when this client has no focused pane yet, or only the provisional one
+    /// of a slow start. Once focused, each client keeps its own independent
+    /// focus while still synchronizing shared workspace, tab, split, order,
+    /// and zoom structure.
     pub(super) fn follow_shared_focus(&mut self) {
         if self.pending_actions > 0 {
+            return;
+        }
+        let takes_over = self.takes_shared_focus();
+        if self.layout_unread() {
             return;
         }
         let key = hc_proto::watch::DocKey {
@@ -91,7 +96,7 @@ impl App {
             return;
         }
         if let Ok(document) = crate::structure::Document::decode_ref(&stored.value) {
-            if self.focused.is_some() {
+            if self.focused.is_some() && !takes_over {
                 self.layout_seen = Some(stamp);
                 return;
             }

@@ -183,6 +183,9 @@ async fn key_and_ui_events_precede_queued_host_replies_and_data_bursts() {
                 break;
             }
             settle(&mut run_fut, 1).await;
+            // This core never sends its layout document, which the first
+            // attach waits a moment for.
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         connected.expect("the session never connected")
     };
@@ -293,6 +296,9 @@ async fn tracked_mouse_burst_skips_redraws_preserves_every_report_and_keeps_pane
                 break;
             }
             settle(&mut run_fut, 1).await;
+            // This core never sends its layout document, which the first
+            // attach waits a moment for.
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         connected.expect("the session never connected")
     };

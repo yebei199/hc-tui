@@ -127,7 +127,7 @@ impl App {
         // Resolve it before the single finalizing refresh below; the
         // provisional `project` runs through the incremental cache so an
         // unchanged endpoint never re-reads its structure.
-        if self.mode == Mode::Normal && self.focus_missing() {
+        if self.mode == Mode::Normal && !self.awaits_shared_focus() && self.focus_missing() {
             let provisional = (!self
                 .project_cache
                 .is_unchanged(&self.view, self.focused.as_deref()))

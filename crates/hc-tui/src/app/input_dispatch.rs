@@ -7,6 +7,7 @@ impl App {
     /// to a tracking pane return `false`).
     pub(super) fn on_input(&mut self, ev: UiEvent, width: u16) -> bool {
         self.sync_core_drift();
+        self.settle_startup_focus(&ev);
         // While an image read is in flight, terminal-directed input —
         // keys, pastes, IME text — queues behind it in order; mouse,
         // resize and focus keep running. Replayed events from the

@@ -26,7 +26,7 @@ impl App {
         }
         // Normal mode: the pane follows `focused`; if it vanished,
         // fall back to the projection's first pane (navigation order).
-        if self.mode == Mode::Normal && self.focused.is_none() {
+        if self.mode == Mode::Normal && self.focused.is_none() && !self.awaits_shared_focus() {
             let fallback = self
                 .projection
                 .snapshot
