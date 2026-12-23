@@ -324,34 +324,24 @@ fn parse_positive_u32(s: &str) -> Option<u32> {
     s.parse::<u32>().ok().filter(|&n| n >= 1)
 }
 
+/// A path may contain CJK letters, so only punctuation ends it: stops, quotes,
+/// brackets, the em dash and the ellipsis. Marks that join words inside a
+/// name (middle dot, wave dash, fullwidth hyphen and underscore) do not.
 fn is_token_delimiter(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_control()
         || matches!(
             ch,
-            '<' | '>'
-                | '"'
-                | '\''
-                | '`'
-                | ','
-                | ';'
-                | '\u{ff08}'
-                | '\u{ff09}'
-                | '\u{3010}'
-                | '\u{3011}'
-                | '\u{300c}'
-                | '\u{300d}'
-                | '\u{300e}'
-                | '\u{300f}'
-                | '\u{300a}'
-                | '\u{300b}'
-                | '\u{ff0c}'
-                | '\u{3002}'
-                | '\u{3001}'
-                | '\u{ff1b}'
-                | '\u{ff1a}'
-                | '\u{ff01}'
-                | '\u{ff1f}'
+            '<' | '>' | '"' | '\'' | '`' | ',' | ';'
+                // Em dash, horizontal bar, curly quotes, ellipsis.
+                | '\u{2014}' | '\u{2015}' | '\u{2018}'..='\u{201f}' | '\u{2025}' | '\u{2026}'
+                // CJK comma, full stop, ditto mark; CJK brackets and quotes.
+                | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}'
+                | '\u{3014}'..='\u{301b}' | '\u{301d}'..='\u{301f}'
+                // Fullwidth ! " ' ( ) , . : ; ? [ ] { }, then halfwidth CJK forms.
+                | '\u{ff01}' | '\u{ff02}' | '\u{ff07}'..='\u{ff09}' | '\u{ff0c}' | '\u{ff0e}'
+                | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}' | '\u{ff3b}' | '\u{ff3d}'
+                | '\u{ff5b}' | '\u{ff5d}' | '\u{ff5f}'..='\u{ff64}'
         )
 }
 

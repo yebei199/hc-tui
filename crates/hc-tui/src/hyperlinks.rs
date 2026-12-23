@@ -1,5 +1,5 @@
 // Derived in part from herdr src/app/actions.rs (`safe_web_url`,
-// `url_span_at_column`) and src/platform/linux.rs (`open_url`) (Apache-2.0).
+// `url_span_at_column`, `ends_bare_url`) and src/platform/linux.rs (`open_url`) (Apache-2.0).
 //! Pane hyperlinks: sanitized screen-space OSC 8 map for host rendering
 //! and safe `http(s)` URL resolution / opening for `Ctrl+Click`.
 
@@ -98,15 +98,30 @@ fn find_scheme_start(haystack: &str) -> Option<usize> {
 fn scan_url_end(line: &str, start: usize) -> usize {
     let mut end = start;
     for (offset, ch) in line[start..].char_indices() {
-        if ch.is_whitespace()
-            || ch.is_control()
-            || matches!(ch, '<' | '>' | '"' | '\'' | '`' | '\\')
-        {
+        if ends_bare_url(ch) {
             break;
         }
         end = start + offset + ch.len_utf8();
     }
     trim_trailing_url_punctuation(&line[start..end]) + start
+}
+
+/// Prose written in CJK puts punctuation or words straight after a URL, so a
+/// bare URL also ends at CJK, Hangul, General Punctuation and fullwidth forms.
+fn ends_bare_url(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || matches!(
+            ch,
+            '<' | '>' | '"' | '\'' | '`' | '\\'
+                | '\u{00B7}'
+                | '\u{2000}'..='\u{206F}'
+                | '\u{2E80}'..='\u{9FFF}'
+                | '\u{AC00}'..='\u{D7AF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{FE30}'..='\u{FE4F}'
+                | '\u{FF00}'..='\u{FFEF}'
+        )
 }
 
 fn trim_trailing_url_punctuation(candidate: &str) -> usize {
@@ -316,6 +331,49 @@ mod tests {
         );
         assert_eq!(url_at_byte(line, 0), None);
         assert_eq!(url_at_byte(line, line.len() - 1), None);
+    }
+
+    #[test]
+    fn a_bare_url_ends_at_cjk_text_and_punctuation() {
+        for (class, text) in [
+            (
+                "CJK full stop",
+                "https://example.com/x\u{3002}\u{540e}\u{9762}",
+            ),
+            (
+                "Han",
+                "\u{6253}\u{5f00}https://example.com/x\u{770b}\u{770b}",
+            ),
+            ("kana", "https://example.com/x\u{3092}\u{958b}\u{304f}"),
+            ("Hangul", "https://example.com/x\u{c744} \u{c5f4}\u{ae30}"),
+            ("fullwidth", "\u{ff08}https://example.com/x\u{ff09}\u{ff0c}"),
+            ("curly quotes", "\u{201c}https://example.com/x\u{201d}"),
+            ("em dash", "https://example.com/x\u{2014}\u{2014}next"),
+            ("ellipsis", "https://example.com/x\u{2026}"),
+            ("middle dot", "https://example.com/x\u{b7}next"),
+            ("compatibility ideograph", "https://example.com/x\u{f900}"),
+            ("compatibility form", "https://example.com/x\u{fe35}"),
+            ("ASCII stop before CJK", "https://example.com/x.\u{540e}"),
+        ] {
+            let start = text.find("https://").unwrap();
+            assert_eq!(
+                url_at_byte(text, start + 10).as_deref(),
+                Some("https://example.com/x"),
+                "{class}"
+            );
+        }
+        // The text behind the URL is not part of the link.
+        let line = "https://example.com/x\u{3002}\u{540e}\u{9762}";
+        assert_eq!(url_at_byte(line, line.find('\u{540e}').unwrap()), None);
+    }
+
+    #[test]
+    fn a_percent_encoded_url_path_stays_whole() {
+        let url = "https://example.com/wiki/%E4%B8%AD%E6%96%87?q=%C2%B7#a-b_c~d";
+        assert_eq!(
+            url_at_byte(&format!("{url}\u{ff0c}\u{89c1}"), 30).as_deref(),
+            Some(url)
+        );
     }
 
     #[test]

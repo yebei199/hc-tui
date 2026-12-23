@@ -144,11 +144,15 @@ area.
 cursor (checking OSC 8 links first and falling back to plain text across soft-wrapped lines):
 
 - **`http://` and `https://` URLs** open directly on the client host via `xdg-open` (Linux) or
-  `open` (macOS).
+  `open` (macOS). A plain-text URL ends at whitespace, at Chinese, Japanese or Korean text and
+  punctuation, and at general punctuation such as curly quotes and dashes, so prose may follow it
+  without a space. A percent-encoded path stays whole.
 - **File links (hc-tui only)** — OSC 8 `file://` URIs (empty authority or `localhost`),
   `sandbox:/...` paths, and plain-text paths (`~/...`, `./...`, `../...`, `$PWD/...`,
   `$HOME/...`, `/...`, or relative paths with `:line`, `:line:col`, `:start-end`, or
   `#Lstart[-Lend]` suffixes) — open in the built-in read-only **Quick Preview** modal by default.
+  A plain-text path may contain Chinese, Japanese or Korean letters; only their quotes, brackets,
+  stops, dashes and ellipses end it.
   Non-HTML file links are never passed to `xdg-open` or `open`.
 
 If there is no link under the cursor, the click keeps its normal pane behavior.
