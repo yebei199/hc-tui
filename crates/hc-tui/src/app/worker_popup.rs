@@ -149,7 +149,7 @@ impl App {
         // A prefix armed in the pane underneath is not the worker's: its
         // first key must not be taken as that chord's second key.
         self.prefix.reset();
-        let mut pane = self.new_pane();
+        let mut pane = self.new_image_pane();
         pane.want(Some(Spec {
             terminal: terminal.clone(),
             role: Role::Active,

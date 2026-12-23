@@ -126,8 +126,8 @@ pub(crate) fn cover_popup(
 }
 
 /// Covers a popup and its shadow, then starts its content scope so a
-/// placement drawn by the popup itself — the file preview's image is the
-/// only one — ignores the regions painted before it.
+/// placement drawn by the popup itself — a popup terminal's images or the
+/// file preview's — ignores the regions painted before it.
 pub(crate) fn cover_popup_start(
     occlusion: &mut crate::kitty_graphics::Occlusion,
     outer: Rect,

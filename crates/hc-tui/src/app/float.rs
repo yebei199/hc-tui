@@ -244,6 +244,9 @@ impl App {
             role: Role::SizeLease,
         }));
         pane.on_view(&self.view);
+        // Nothing draws a hidden float: its images leave the host with the
+        // next frame, and the retained screen must not hold their pixels.
+        pane.set_kitty_graphics(false);
         self.size_leases.insert(popup.terminal.clone(), pane);
         self.floats.insert(
             key,
@@ -274,6 +277,7 @@ impl App {
             .size_leases
             .remove(&entry.terminal)
             .unwrap_or_else(|| self.new_pane());
+        pane.set_kitty_graphics(self.host_graphics_enabled());
         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
             popup_fit(&mut pane, geometry);
         }
@@ -308,7 +312,7 @@ impl App {
         created_ms: u64,
     ) {
         let (width, height) = self.float_size(&key.command, width, height);
-        let mut pane = self.new_pane();
+        let mut pane = self.new_image_pane();
         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
             popup_fit(&mut pane, geometry);
         }

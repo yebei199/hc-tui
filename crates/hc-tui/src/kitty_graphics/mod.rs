@@ -7,7 +7,8 @@
 //! uploads with zlib (`o=z`).
 //!
 //! The host terminal draws the pixels. Placements are clipped to their
-//! pane and cropped around every overlay composited above it.
+//! pane and cropped around every overlay composited above it. A popup or
+//! floating terminal draws its images inside its content area the same way.
 
 mod clip;
 mod encode;
@@ -43,7 +44,8 @@ pub(crate) struct Wanted {
     /// an id. This numbers the placements that share one, from 0.
     pub duplicate: u32,
     /// True for a placement drawn by an overlay itself (the file preview
-    /// image), which earlier occlusion regions do not cover.
+    /// image, a popup terminal's images), which earlier occlusion regions do
+    /// not cover.
     pub overlay_content: bool,
 }
 
@@ -91,6 +93,17 @@ pub(crate) fn collect(out: &mut Vec<Wanted>, pane: &str, area: Rect, vt: &hc_vt:
             duplicate,
             overlay_content: false,
         });
+    }
+}
+
+/// [`collect`] for the terminal inside a popup or float. The regions painted
+/// before the popup's content, its own frame included, do not crop these
+/// placements; what is painted over the popup does.
+pub(crate) fn collect_popup(out: &mut Vec<Wanted>, pane: &str, area: Rect, vt: &hc_vt::Vt) {
+    let first = out.len();
+    collect(out, pane, area, vt);
+    for wanted in &mut out[first..] {
+        wanted.overlay_content = true;
     }
 }
 

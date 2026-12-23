@@ -47,6 +47,7 @@ impl App {
             .observers
             .values_mut()
             .chain(self.size_leases.values_mut())
+            .chain(self.popup.as_mut().map(|popup| &mut popup.pane))
         {
             pane.set_host_facts(facts.clone());
         }

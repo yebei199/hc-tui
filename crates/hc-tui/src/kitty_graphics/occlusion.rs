@@ -15,9 +15,9 @@ pub(super) const MAX_EXTRA_CROP_PIECES: usize = 32;
 #[derive(Debug, Default)]
 pub(crate) struct Occlusion {
     regions: Vec<Rect>,
-    /// First region of the topmost popup/overlay content (for example the
-    /// file preview modal); placements that belong to that content ignore
-    /// the regions before it.
+    /// First region of the topmost popup/overlay content (a popup terminal
+    /// or the file preview modal); placements that belong to that content
+    /// ignore the regions before it.
     popup_start: usize,
 }
 

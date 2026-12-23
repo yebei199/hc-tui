@@ -214,8 +214,8 @@ How it works:
   placements: hc-tui reads the image id, row and column from the visible cells and places the matching part of the
   picture. They sit behind text and ordinary images (`z=-1`), as in Ghostty and kitty. The host terminal needs no
   placeholder support, and the placeholder glyphs are never sent to it.
-- Each frame, hc-tui reads the visible placements of every pane in the tiled layout, crops them to the pane's content area and
-  sends the host terminal the commands for what changed: an upload once per unique image (using `o=z` zlib compression
+- Each frame, hc-tui reads the visible placements of every pane in the tiled layout and of the open popup or floating
+  pane, crops them to that terminal's content area and sends the host terminal the commands for what changed: an upload once per unique image (using `o=z` zlib compression
   when it shrinks payloads of 16 KiB or more), a placement when it moves or changes, and a placement delete when it
   scrolls out. Up to 16 off-screen images (64 MiB of decoded pixels) stay cached on the host so scrolling an image out
   and back reuses its upload without retransmitting pixels; identical re-uploads are deduplicated by a 256-bit pixel
@@ -238,8 +238,11 @@ How it works:
 - `reload-config` applies the setting to the panes in the layout at once, including their existing VTs. Turning it off
   frees their images; turning it on affects pictures drawn from then on. An invalid `[terminal]` or `[experimental]`
   section keeps the running value.
-- Popups, floating panes, peeks and size leases never draw images, so their programs get the answer of a terminal
-  without image support whatever the setting says.
+- One-shot popups, worker popups and persistent floating panes draw their program's images inside their frame, above
+  the panes. The images leave the host screen when the popup closes or the float hides. A hidden float keeps no pixels,
+  and the core has none to replay, so a picture shows again only after the program draws it again.
+- Peeks and size leases never draw images, so their programs get the answer of a terminal without image support
+  whatever the setting says.
 - A warm attach (switching back to a split whose VT stayed live) and the repaint an observer gets after a resize keep
   the images the program still shows, shown or only uploaded: hc-tui rewrites the core's screen replay so it erases
   without deleting them. A VT already on the alternate screen does not enter it again, which keeps mode 1049 set.
@@ -257,17 +260,15 @@ How it works:
   every piece is placed separately with a matching source crop. When cropping one frame would add more than 32 extra
   pieces, every image the overlays touch is hidden whole for that frame instead, so the host encoder stays cheap;
   an image no overlay touches is never affected. Cropping and restoring reuse the upload — pixels are never
-  retransmitted for an occlusion change alone. The file preview's own image is not cropped by its own modal, but
-  overlays painted above the modal crop it like any other image.
+  retransmitted for an occlusion change alone. An image inside a popup, a floating pane or the file preview is not
+  cropped by its own frame, but overlays painted above that frame crop it like any other image.
 
 Limits of this first version:
 
 - **Direct uploads only.** A program that asks the terminal to read a file or shared memory (`t=f`, `t=t`, `t=s`)
   gets an error reply. The client never reads a file a pane program names. Panes of a remote machine show images the
   same way: the picture travels in the pane's output stream and your own terminal draws it.
-- **No images inside popups.** A program running in a popup, peek or floating pane terminal never shows images at all:
-  hc-tui composes popup terminals as cells only and collects placements only from the tiled panes. herdr 0.9.5 renders
-  them through its `SurfaceGraphicsTarget::Popup` overlay channel; that is not implemented here.
+- **No images inside peeks.** A peek composes its terminal as cells only.
 - **Unicode placeholders snap to cells.** Each edge of an image fitted into its placeholder grid moves to the nearest
   cell edge, so the picture can stretch by up to half a cell per edge. An image too thin to reach two cell edges gets
   one whole cell. A source crop on the virtual placement is ignored.
@@ -284,7 +285,7 @@ Limits of this first version:
   is used only for images a program has sent. All hidden panes (other tabs, panes a zoomed one covers) together keep at
   most 1 GiB: past it, the pane hidden longest loses all its images, then the next, until the rest fits. Its text stays,
   and it stores images again as soon as the program draws. hc-tui checks this when a pane is hidden and when a hidden
-  pane's images change. Panes on screen are never touched.
+  pane's images change. Panes on screen are never touched, and a hidden float keeps no images at all.
 
   The worst case therefore depends on the panes on screen, not on how many are cached:
 

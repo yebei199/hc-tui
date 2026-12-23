@@ -284,7 +284,7 @@ impl App {
             }
             return;
         }
-        let mut pane = self.new_pane();
+        let mut pane = self.new_image_pane();
         let area = self.popup_geometry_area(false);
         if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
             popup_fit(&mut pane, geometry);
@@ -862,9 +862,9 @@ impl App {
                 dim_backdrop(buf, &self.shell.palette, None);
             }
         }
-        // Popup terminals never draw images, so the frame is a plain
-        // cover — no content scope (`cover_popup_start`) applies.
-        crate::chrome::popup_frame::cover_popup(
+        // Starts the popup's content scope: its own images show inside the
+        // frame that crops the panes' images behind it.
+        crate::chrome::popup_frame::cover_popup_start(
             occlusion,
             geometry.outer,
             geometry_area,
@@ -929,6 +929,7 @@ impl App {
         }
         let popup_terminal = popup.terminal.clone();
         let scroll = popup.pane.vt_ref().and_then(vt_scroll_metrics);
+        self.collect_popup_images(surface, scroll, occlusion);
         self.hit_map.popup = Some(crate::chrome::render::PaneHit {
             rect: geometry.outer,
             inner_rect: if persistent { surface } else { inner },
@@ -947,7 +948,7 @@ impl App {
                 &self.host_facts.theme,
             );
         } else {
-            self.render_popup_selection(buf, inner);
+            self.render_popup_selection(buf, inner, occlusion);
         }
         self.draw_worker_titlebar(buf, geometry.frame);
         if self.worker_popup_terminal().is_none()
@@ -977,6 +978,38 @@ impl App {
             anchor: wish.anchor.map(|(x, y)| (surface.x + x, surface.y + y)),
             ..wish
         };
+    }
+
+    /// Shows the popup's images, cropped by a float's selection. The
+    /// selection of a one-shot popup crops them where it is drawn.
+    fn collect_popup_images(
+        &mut self,
+        surface: Rect,
+        scroll: Option<crate::chrome::scroll::ScrollMetrics>,
+        occlusion: &mut crate::kitty_graphics::Occlusion,
+    ) {
+        let show_images = self.host_graphics_enabled();
+        let Some(popup) = self.popup.as_ref() else {
+            return;
+        };
+        if show_images && let Some(vt) = popup.pane.vt_ref() {
+            crate::kitty_graphics::collect_popup(
+                &mut self.graphics_frame,
+                &popup.terminal,
+                surface,
+                vt,
+            );
+        }
+        if popup.persistent
+            && let Some(selection) = self
+                .selection
+                .as_ref()
+                .filter(|selection| selection.pane_id == popup.terminal)
+        {
+            for rect in selection.visible_rects(surface, scroll) {
+                occlusion.cover(rect);
+            }
+        }
     }
 
     /// `terminal.peek` — observe a running terminal in the floating view.

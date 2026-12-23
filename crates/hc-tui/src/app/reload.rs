@@ -134,16 +134,20 @@ impl App {
     }
 
     /// Hands the effective image gate — `terminal.kitty_graphics` AND a
-    /// positive host probe — to every pane that is drawn in the layout, so
-    /// attaches to come and panes already open answer image queries exactly
-    /// as the app draws: a program only ever sees image support the host can
-    /// really render. `set_kitty_graphics` is idempotent, so this doubles as
-    /// the probe-resolution re-evaluation for existing panes.
+    /// positive host probe — to every pane that draws images, tiled or in the
+    /// open popup, so attaches to come and panes already open answer image
+    /// queries exactly as the app draws: a program only ever sees image
+    /// support the host can really render. `set_kitty_graphics` is
+    /// idempotent, so this doubles as the probe-resolution re-evaluation for
+    /// existing panes.
     pub(super) fn apply_kitty_graphics(&mut self) {
         let enabled = self.host_graphics_enabled();
         self.pane.set_kitty_graphics(enabled);
         for observer in self.observers.values_mut() {
             observer.set_kitty_graphics(enabled);
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            popup.pane.set_kitty_graphics(enabled);
         }
     }
 }
