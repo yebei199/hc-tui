@@ -411,7 +411,8 @@ impl App {
                 tab: tab_key.clone(),
                 space: space_key,
                 fallback: crate::structure::Tree::pane("pending-created-terminal"),
-                incarnations: BTreeMap::new(),
+                incarnations: self.incarnations(),
+                occupied: crate::placement::occupied_tabs(&self.view),
                 change: Change::NewTab {
                     terminal: String::new(),
                     name: String::new(),

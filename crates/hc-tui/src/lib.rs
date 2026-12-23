@@ -70,6 +70,7 @@ pub mod layout;
 pub mod nesting;
 
 pub mod operations;
+pub(crate) mod placement;
 pub mod popup_size;
 pub mod structure;
 

@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(4);
-const MAX_ATTEMPTS: usize = 8;
 const MAX_DOC_BYTES: usize = 1024 * 1024;
 
 pub(super) struct Registration {
@@ -30,7 +29,8 @@ pub(super) async fn register(client: &Client, reg: Registration) -> Result<(), S
 }
 
 async fn register_inner(client: &Client, reg: &Registration) -> Result<(), String> {
-    for _ in 0..MAX_ATTEMPTS {
+    let mut backoff = super::Backoff::new();
+    loop {
         let current = client
             .doc_get(DocGetParams {
                 name: "herdr-app".into(),
@@ -57,12 +57,13 @@ async fn register_inner(client: &Client, reg: &Registration) -> Result<(), Strin
             Err(CallError::Rpc(error))
                 if error.is_kind(hc_proto::jsonrpc::error_kind::CONFLICT) =>
             {
-                continue;
+                if !backoff.pause().await {
+                    return Err("herdr-app kept changing; registration skipped".into());
+                }
             }
             Err(error) => return Err(format!("herdr-app write failed: {error}")),
         }
     }
-    Err("herdr-app kept changing; registration skipped".into())
 }
 
 /// Returns `Ok(Some(patched))` when a write is needed, `Ok(None)` when the

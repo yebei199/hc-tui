@@ -71,6 +71,7 @@ impl App {
             space: String::new(),
             fallback: crate::structure::Tree::pane("pending-created-terminal"),
             incarnations: self.incarnations(),
+            occupied: crate::placement::occupied_tabs(&self.view),
             change,
         }
     }

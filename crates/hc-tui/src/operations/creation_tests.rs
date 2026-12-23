@@ -251,6 +251,7 @@ fn tab_movement_wraps_and_removes_closed_ids_but_preserves_new_concurrent_tabs()
         tab: "0:/a".into(),
         fallback: Tree::pane("t1"),
         incarnations: BTreeMap::new(),
+        occupied: BTreeSet::new(),
         change: Change::MoveTab {
             tab_id: "a".into(),
             direction: -1,

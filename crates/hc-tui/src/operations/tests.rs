@@ -37,6 +37,7 @@ pub(super) fn edit(change: Change) -> Edit {
         space: "0:/space:4:work".into(),
         fallback: Tree::pane("t1"),
         incarnations: BTreeMap::new(),
+        occupied: BTreeSet::new(),
         change,
     }
 }

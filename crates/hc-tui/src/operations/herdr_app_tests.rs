@@ -178,6 +178,7 @@ async fn create_remote_workspace_registers_herdr_app_with_machine_routing() {
                 space: space_key,
                 fallback: crate::structure::Tree::pane("pending"),
                 incarnations: BTreeMap::new(),
+                occupied: BTreeSet::new(),
                 change: Change::NewTab {
                     terminal: String::new(),
                     name: String::new(),
@@ -255,6 +256,7 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
                 space: space_key.into(),
                 fallback: crate::structure::Tree::pane("pending"),
                 incarnations: BTreeMap::new(),
+                occupied: BTreeSet::new(),
                 change: Change::NewTab {
                     terminal: String::new(),
                     name: String::new(),

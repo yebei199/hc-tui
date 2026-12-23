@@ -263,6 +263,7 @@ impl App {
             space: crate::project::layout_key(machine, space),
             fallback: self.projection.layouts.get(tab)?.root.clone()?,
             incarnations: self.incarnations(),
+            occupied: crate::placement::occupied_tabs(&self.view),
             change,
         })
     }
@@ -325,6 +326,7 @@ impl App {
             space: crate::project::layout_key(machine.as_deref(), workspace_id),
             fallback: self.projection.layouts.get(tab_id)?.root.clone()?,
             incarnations: self.incarnations(),
+            occupied: crate::placement::occupied_tabs(&self.view),
             change,
         })
     }

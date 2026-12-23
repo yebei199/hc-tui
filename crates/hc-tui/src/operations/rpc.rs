@@ -1,3 +1,4 @@
+use super::prune::Prune;
 use super::*;
 use hc_proto::{
     client::{CallError, Client},
@@ -21,7 +22,8 @@ async fn update_with<F>(client: &Client, apply: impl Fn(Document) -> F) -> Resul
 where
     F: Future<Output = Result<Document, String>>,
 {
-    for _ in 0..8 {
+    let mut backoff = Backoff::new();
+    loop {
         let current = client
             .doc_get(DocGetParams {
                 name: "hc-tui".into(),
@@ -56,7 +58,9 @@ where
             Err(CallError::Rpc(error))
                 if error.is_kind(hc_proto::jsonrpc::error_kind::CONFLICT) =>
             {
-                continue;
+                if !backoff.pause().await {
+                    return Err("Layout kept changing; retry the action".into());
+                }
             }
             Err(error) => {
                 return Err(format!(
@@ -65,11 +69,16 @@ where
             }
         }
     }
-    Err("Layout kept changing; retry the action".into())
 }
 
-async fn apply_edit(client: &Client, edit: &Edit, document: &mut Document) -> Result<(), String> {
+async fn apply_edit(
+    client: &Client,
+    prune: &Prune<'_>,
+    edit: &Edit,
+    document: &mut Document,
+) -> Result<(), String> {
     let Change::Ratio { expected, .. } = &edit.change else {
+        prune.apply(document, edit).await;
         return edit.apply(document);
     };
     let (tab, _) = rebase::canonical(document, &edit.tab, &edit.space);
@@ -97,7 +106,7 @@ async fn apply_edit(client: &Client, edit: &Edit, document: &mut Document) -> Re
             .await
         {
             Ok(record) => record.state == "finished",
-            Err(error) => error.is_not_found() || error.is_kind("removed"),
+            Err(error) => super::prune::removed(&error),
         };
         if !confirmed {
             // An extra live or unverified leaf means the topology cannot match.
@@ -120,6 +129,7 @@ pub(super) async fn run(
     if request.core.is_empty() || client.core().id != request.core {
         return Err("Core identity changed; wait for the inventory to reconnect".into());
     }
+    let prune = Prune::new(client);
     if matches!(&request.action, Action::Create(_) | Action::Close { .. }) {
         if !client.capabilities().has_method("doc.set") {
             return Err("Core does not offer doc.set".into());
@@ -131,8 +141,9 @@ pub(super) async fn run(
             })
             .await
             .map_err(|e| e.to_string())?;
-        let document = Document::decode(current.value)?;
+        let mut document = Document::decode(current.value)?;
         if let Action::Create(creation) = &request.action {
+            prune.apply(&mut document, &creation.edit).await;
             validate_creation(creation, &document)?;
         }
     }
@@ -192,9 +203,9 @@ pub(super) async fn run(
         Action::Edit(edit) => {
             let local_effect = edit.local_effect();
             update_with(client, |mut document| {
-                let edit = &edit;
+                let (edit, prune) = (&edit, &prune);
                 async move {
-                    apply_edit(client, edit, &mut document).await?;
+                    apply_edit(client, prune, edit, &mut document).await?;
                     Ok(document)
                 }
             })
@@ -205,7 +216,7 @@ pub(super) async fn run(
             })
         }
         Action::Create(mut creation) => {
-            let Some(terminal) = start_terminal(client, &mut creation).await? else {
+            let Some(terminal) = start_terminal(client, &prune, &mut creation).await? else {
                 return Ok(Outcome::Done);
             };
             let raw_space_label = creation.params.labels.get("herdr.space").cloned();
@@ -223,7 +234,7 @@ pub(super) async fn run(
             }
             let address = terminal.address.clone();
             let cwd = terminal.cwd.clone();
-            let mut edit = creation.edit;
+            let mut edit = creation.edit.clone();
             match &mut edit.change {
                 Change::Split { terminal: id, .. } | Change::NewTab { terminal: id, .. } => {
                     *id = terminal.address
@@ -234,34 +245,13 @@ pub(super) async fn run(
                 Change::NewTab { name, .. } => Some(name.clone()),
                 _ => None,
             };
-            let is_new_tab = tab_name.is_some();
-            let mut written = update(client, |document| {
-                edit.apply(document)?;
-                super::default_workspace::release(document, &edit.space);
-                if let Some(proposal) = &creation.space_adoption {
-                    document
-                        .adoptions
-                        .entry(edit.space.clone())
-                        .or_insert_with(|| proposal.clone());
+            let mut written = update_with(client, |mut document| {
+                let (creation, edit, prune) = (&creation, &edit, &prune);
+                async move {
+                    prune.apply(&mut document, edit).await;
+                    place(&mut document, creation, edit)?;
+                    Ok(document)
                 }
-                if is_new_tab {
-                    let order = document
-                        .order
-                        .entry(edit.space.clone())
-                        .or_insert_with(|| creation.order.clone());
-                    for id in &creation.order {
-                        if !order.contains(id) {
-                            order.push(id.clone());
-                        }
-                    }
-                    let id = edit::local_key(&edit.tab)
-                        .ok_or("Invalid tab identity")?
-                        .to_owned();
-                    if !order.contains(&id) {
-                        order.push(id);
-                    }
-                }
-                Ok(())
             })
             .await?;
             written.local_effect = LocalLayoutEffect {
@@ -435,27 +425,57 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
     }
 }
 
+/// Store the place of the terminal a creation started. `edit` names it.
+fn place(document: &mut Document, creation: &Creation, edit: &Edit) -> Result<(), String> {
+    edit.apply(document)?;
+    super::default_workspace::release(document, &edit.space);
+    if let Some(proposal) = &creation.space_adoption {
+        document
+            .adoptions
+            .entry(edit.space.clone())
+            .or_insert_with(|| proposal.clone());
+    }
+    if matches!(edit.change, Change::NewTab { .. }) {
+        let order = document
+            .order
+            .entry(edit.space.clone())
+            .or_insert_with(|| creation.order.clone());
+        let id = edit::local_key(&edit.tab).ok_or("Invalid tab identity")?;
+        for id in creation.order.iter().map(String::as_str).chain([id]) {
+            if !order.iter().any(|known| known == id) {
+                order.push(id.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Start the new terminal. `None`: this was to be the default workspace, and
 /// another client is creating it or the core is no longer empty.
 async fn start_terminal(
     client: &Client,
+    prune: &Prune<'_>,
     creation: &mut Creation,
 ) -> Result<Option<Terminal>, String> {
     let Some(known) = &creation.only_if_empty else {
-        return spawn(client, creation).await.map(Some);
+        return spawn(client, prune, creation).await.map(Some);
     };
     let space = creation.edit.space.clone();
     if !super::default_workspace::claim(client, &space, known).await? {
         return Ok(None);
     }
-    let spawned = spawn(client, creation).await;
+    let spawned = spawn(client, prune, creation).await;
     if spawned.is_err() {
         super::default_workspace::abandon(client, &space).await;
     }
     spawned.map(Some)
 }
 
-async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, String> {
+async fn spawn(
+    client: &Client,
+    prune: &Prune<'_>,
+    creation: &mut Creation,
+) -> Result<Terminal, String> {
     super::adoption::prepare(client, creation).await?;
     let current = client
         .doc_get(DocGetParams {
@@ -464,7 +484,9 @@ async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, Str
         })
         .await
         .map_err(|e| e.to_string())?;
-    validate_creation(creation, &Document::decode(current.value)?)?;
+    let mut document = Document::decode(current.value)?;
+    prune.apply(&mut document, &creation.edit).await;
+    validate_creation(creation, &document)?;
     client
         .terminal_run(creation.params.clone())
         .await

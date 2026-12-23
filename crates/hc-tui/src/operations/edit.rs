@@ -31,6 +31,9 @@ pub struct Edit {
     /// Current published membership, used only when no override exists.
     pub fallback: Tree,
     pub incarnations: std::collections::BTreeMap<String, u64>,
+    /// The tabs that hold a terminal in the inventory this edit was made
+    /// from. A stored tab that is not among them may be dead.
+    pub occupied: BTreeSet<String>,
     pub change: Change,
 }
 
@@ -327,13 +330,20 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
 
 pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
     document.closed.insert(terminal.to_owned(), created_ms);
+    take_out(document, &BTreeSet::from([terminal.to_owned()]));
+}
+
+/// Take `gone` out of every tab. What pointed at one of them moves to a pane
+/// that is left in the same tab.
+pub(super) fn take_out(document: &mut Document, gone: &BTreeSet<String>) {
+    let is_gone = |id: &Option<String>| id.as_ref().is_some_and(|id| gone.contains(id));
     let mut replacement = None;
     for tab in document.tabs.values_mut() {
         if let Some(root) = &tab.root {
-            tab.root = root.retain(&|id| id != terminal);
+            tab.root = root.retain(&|id| !gone.contains(id));
         }
-        let contains_focus = tab.focused.as_deref() == Some(terminal);
-        if tab.focused.as_deref() == Some(terminal) {
+        let shared_focus = is_gone(&tab.focused) && tab.focused == document.focus;
+        if is_gone(&tab.focused) {
             tab.focused = tab
                 .previous
                 .clone()
@@ -348,14 +358,14 @@ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
                         .and_then(|r| r.terminals().first().cloned())
                 });
         }
-        if contains_focus {
+        if shared_focus {
             replacement = tab.focused.clone();
         }
-        if tab.zoomed.as_deref() == Some(terminal) {
+        if is_gone(&tab.zoomed) {
             tab.zoomed = None;
         }
     }
-    if document.focus.as_deref() == Some(terminal) {
+    if is_gone(&document.focus) {
         document.focus = replacement;
     }
 }
