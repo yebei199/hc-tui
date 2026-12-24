@@ -99,9 +99,7 @@ impl Pane {
             live.size_owned = true;
             live.force_size_claim = true;
             live.desired_size = Some(self.allocated);
-            if self.outer_focus == Some(true) && !live.positive_focus_sent {
-                live.desired_focus = Some(true);
-            }
+            live.announce_focus(self.outer_focus);
             self.push_controls();
         }
     }

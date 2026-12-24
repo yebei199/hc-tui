@@ -159,8 +159,19 @@ on outer window resizes, sidebar drags, tab switches and layout changes of
 another client or a headless command, as long as no other client changed their
 size. Terminals owned by another client (or opened passively after startup or
 recovery) attach with `resumed: true`, suppress standalone `FOCUS(true)`, and
-stay passive until the user types or clicks to take control. A foreign size report drops local
-ownership so an idle client never fights back on later window focus or resize.
+stay passive until the user types or clicks to take control, or until the outer
+window has the focus and acts: gaining the focus, a resize of the window or its
+sidebar, or a switch of the shown tab makes the client claim every tiled pane it
+shows, once. Having the focus is no claim by itself, because two windows on two
+computers can both have it.
+A window a person just opened counts as focused, since one that reports only
+changes, such as kitty, never says so: the first frame that shows terminals claims
+every tiled pane in it, once, unless the host terminal reported a lost focus before.
+A client that restarted itself into an installed version does not count as opened
+(`HC_TUI_RESTARTED` holds its pid), and neither does a reconnect to the core: idle
+windows elsewhere restart on every update and must not take a size. A host terminal
+that reports no focus changes nothing after that first frame. A foreign size report
+drops local ownership, so a client without a new focus or input never fights back.
 When an active viewer detaches, the remaining viewers restore their size
 automatically. If an authorized allocation change arrives during attach, the
 requested size is synchronized before focus even when another viewer already

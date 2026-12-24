@@ -214,3 +214,28 @@ fn without_mode_2048_replies_strips_only_csi_48_t() {
         b"\x1b[48;t\x1b[48;24;80"
     );
 }
+
+#[tokio::test]
+async fn a_focused_window_claims_a_size_control_wire_with_resize_then_focus() {
+    // `true`: the other viewer left the grid at our size, so only the focus
+    // is left to move the leadership.
+    for same_grid in [false, true] {
+        let (mut pane, mut rx, mut accept) = rig();
+        pane.allocate(80, 24, SizeIntent::Passive);
+        pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+        let grid = if same_grid { (80, 24) } else { (100, 30) };
+        let (mut core, _) = serve_size_control(&mut accept, grid.0, grid.1).await;
+        step_until_live(&mut pane, &mut rx).await;
+        send_size_control(&mut pane, &mut rx, &mut core, grid.0, grid.1, false).await;
+        paint(&mut pane, &mut rx, &mut core, b"ready").await;
+        pane.focused(true);
+        no_kind(&mut core, CH, &[Kind::Resize, Kind::Focus], 30).await;
+
+        pane.allocate(80, 24, SizeIntent::Claim);
+        if !same_grid {
+            let resize = read_kind(&mut core, CH, Kind::Resize).await;
+            assert_eq!(resize.payload, [80, 0, 24, 0]);
+        }
+        assert_eq!(read_kind(&mut core, CH, Kind::Focus).await.payload, [1]);
+    }
+}

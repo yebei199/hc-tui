@@ -18,6 +18,7 @@ All notable changes to hc-tui are documented here. The format follows
 
 ### Changed
 
+- hc-tui only: the outer window that has the focus decides the size of what it shows. Focusing a window, resizing it or switching its tab claims the size of every tiled pane in it, without a key or a click, and a window without the focus never takes the size back. A window you just opened counts as focused when it first shows its terminals; one that restarted itself after an update or reconnected does not. Otherwise a host terminal that never reports its focus behaves as before.
 - A label given to a pane by hand now names it before the title its program reports, in the sidebar's `pane` token, on the pane border and in `workspace_tab_rows` agent rows, as the navigator already did. herdr 0.9.5 shows the reported title first there. Panes without a label and hidden workers are unchanged.
 
 ### Fixed

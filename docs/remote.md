@@ -96,7 +96,7 @@ Terminals and agents stay on the server. If you detach (`Ctrl+B q`) or lose the 
 can attach again later, from any client. Clients on the same core share workspaces, tabs, splits, and zoom structure
 stored on the core, while each client keeps its own independent focused pane after initial startup and tracks PTY size
 ownership automatically — viewing or resizing a window around a terminal another client is using stays passive until
-you type or click to take control, with no multi-client configuration required. [Runtime](runtime.md) has the details.
+you type, click or focus the window to take control, and a window you just opened takes it at once, with no multi-client configuration required. [Runtime](runtime.md) has the details.
 
 ## Pasting text and images
 

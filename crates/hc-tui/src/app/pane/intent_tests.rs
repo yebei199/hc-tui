@@ -304,3 +304,23 @@ async fn claiming_allocate_at_same_grid_upgrades_passive_opening_attach() {
     assert_eq!(pane.size_owned_grid(), Some(("t7", (100, 30))));
     assert_eq!(pane.is_passive_size(), None);
 }
+
+#[tokio::test]
+async fn taking_the_size_tells_the_program_about_the_focus_it_missed() {
+    let (mut pane, mut rx, mut accept) = rig();
+    pane.allocated(80, 24);
+    pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+    let mut core = serve(&mut accept, true).await;
+    step_until_live(&mut pane, &mut rx).await;
+    paint(&mut pane, &mut rx, &mut core, b"ready").await;
+    pane.focused(true);
+    no_kind(&mut core, CH, &[Kind::Focus, Kind::Resize], 30).await;
+
+    pane.allocate(120, 40, SizeIntent::Claim);
+    let focus = read_kind(&mut core, CH, Kind::Focus).await;
+    assert_eq!(focus.payload, [1]);
+    // Once: the next claim has nothing new to say.
+    pane.allocate(130, 40, SizeIntent::Claim);
+    read_kind(&mut core, CH, Kind::Resize).await;
+    no_kind(&mut core, CH, &[Kind::Focus], 30).await;
+}

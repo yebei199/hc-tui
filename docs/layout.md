@@ -200,7 +200,8 @@ moved by then. Size ownership is tracked per terminal automatically: a locally
 created or claimed terminal follows its pane, whoever changed the layout: this
 client, another one, a headless command or a neighbour that ended. Terminals sized by
 another client and transport recoveries stay passive (`resumed: true`,
-suppressing standalone `FOCUS(true)`) until the user types or clicks to take control. Already forwarded held-key
+suppressing standalone `FOCUS(true)`) until the user types, clicks or focuses the window; a window just opened counts
+as focused ([runtime](runtime.md)). Already forwarded held-key
 releases can still drain on their original parked input wire. See
 [parity](parity.md) for appearance limitations and the client-local
 acknowledgement/older-stream stall race.

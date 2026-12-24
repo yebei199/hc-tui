@@ -68,7 +68,8 @@ specific core that you manage yourself.
 - **The sidebar has no Git details or agent statuses.** Official `hc` doesn't provide Git details, and agents only show
   a status if they report it through OSC 7501. See [Core compatibility](compatibility.md).
 - **A pane shows a size notice.** Another client, such as herdr-app, may own that terminal's size. Click the notice to
-  take control.
+  take control, or focus the window again if it kept the focus while you used the other one. A newly opened window takes
+  control by itself; one that restarted after an update does not.
 - **`Ctrl+V` says `No image to paste` or `Image paste unavailable` though you copied an image.** The clipboard read
   needs `wl-paste` under Wayland or `xclip` under X11; install whichever your display uses. When both displays are
   reachable (Wayland with XWayland) both tools are tried, so an image only reachable through X11 still pastes.

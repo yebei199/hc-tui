@@ -216,6 +216,17 @@ pub(super) struct Live {
     pub(super) vt_broken: Option<String>,
 }
 
+impl Live {
+    /// Whoever takes the size also tells the program it has the focus, which
+    /// a passive wire only remembered.
+    pub(super) fn announce_focus(&mut self, outer_focus: Option<bool>) {
+        if self.spec.role == Role::Active && outer_focus == Some(true) && !self.positive_focus_sent
+        {
+            self.desired_focus = Some(true);
+        }
+    }
+}
+
 /// The pane's attach state.
 pub(super) enum State {
     /// Nothing selected.
