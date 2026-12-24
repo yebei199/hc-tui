@@ -7,7 +7,7 @@ token. Clicks, scrolling, tree connectors and the focused background
 follow the taller row. Off by default.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 4c354ec..41d1e19 100644
+index 3404f2e..285412c 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -113,7 +113,7 @@ index 0000000..01d6372
 +    assert_eq!(heights, [1, 1]);
 +}
 diff --git a/crates/hc-tui/src/chrome/agent_row_render.rs b/crates/hc-tui/src/chrome/agent_row_render.rs
-index 047c0f3..2e22c56 100644
+index 8e3dd0a..b9b0d47 100644
 --- a/crates/hc-tui/src/chrome/agent_row_render.rs
 +++ b/crates/hc-tui/src/chrome/agent_row_render.rs
 @@ -1,6 +1,21 @@
@@ -494,7 +494,7 @@ index 0000000..ed6e5e8
 +        .collect()
 +}
 diff --git a/crates/hc-tui/src/chrome/agent_rows.rs b/crates/hc-tui/src/chrome/agent_rows.rs
-index 8b4df63..a8903c3 100644
+index 72b4c24..6c71de9 100644
 --- a/crates/hc-tui/src/chrome/agent_rows.rs
 +++ b/crates/hc-tui/src/chrome/agent_rows.rs
 @@ -82,13 +82,13 @@ pub(crate) enum PanelRow {
@@ -514,7 +514,7 @@ index 8b4df63..a8903c3 100644
              PanelRow::HelperSummary { .. } => 1,
          }
      }
-@@ -394,5 +394,7 @@ pub(super) fn render_helper_summary(
+@@ -405,5 +405,7 @@ pub(super) fn render_helper_summary(
  
  #[path = "agent_row_render.rs"]
  mod row_render;
@@ -801,37 +801,37 @@ index 0000000..9a5c1ea
 +    assert!(lines[1].starts_with("   x"), "{lines:?}");
 +}
 diff --git a/crates/hc-tui/src/chrome/agents.rs b/crates/hc-tui/src/chrome/agents.rs
-index a4492c4..5ec4054 100644
+index db22814..3c199a1 100644
 --- a/crates/hc-tui/src/chrome/agents.rs
 +++ b/crates/hc-tui/src/chrome/agents.rs
-@@ -113,7 +113,7 @@ pub(crate) fn render_agent_panel_with_folds(
+@@ -123,7 +123,7 @@ pub(crate) fn render_agent_panel_with_folds(
          agent_scroll,
          hits,
          target,
 -        PanelRow::lines,
 +        |row, width| row.lines(width, config),
+         PanelRow::is_open_header,
          |buffer, rect, row, hits| match row {
              PanelRow::Agent(row) => {
-                 if config.mouse_capture
-@@ -213,7 +213,7 @@ pub(crate) fn render_agent_list<T>(
+@@ -224,7 +224,7 @@ pub(crate) fn render_agent_list<T>(
      agent_scroll: &mut usize,
      hits: &mut ShellHitMap,
      reveal: Option<usize>,
 -    row_lines: impl Fn(&T) -> usize,
 +    row_lines: impl Fn(&T, u16) -> usize,
+     is_header: impl Fn(&T) -> bool,
      render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
  ) {
-     render_agent_list_with_layout(
-@@ -244,7 +244,7 @@ pub(super) fn render_agent_list_with_layout<T>(
+@@ -257,7 +257,7 @@ pub(super) fn render_agent_list_with_layout<T>(
      agent_scroll: &mut usize,
      hits: &mut ShellHitMap,
      reveal: Option<usize>,
 -    row_lines: impl Fn(&T) -> usize,
 +    row_lines: impl Fn(&T, u16) -> usize,
+     is_header: impl Fn(&T) -> bool,
      mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
  ) {
-     let body = Rect::new(
-@@ -271,15 +271,26 @@ pub(super) fn render_agent_list_with_layout<T>(
+@@ -285,15 +285,26 @@ pub(super) fn render_agent_list_with_layout<T>(
          return;
      }
  
@@ -860,9 +860,9 @@ index a4492c4..5ec4054 100644
 +        row_heights = measure(content_width);
 +    }
      if let Some(target) = reveal {
-         *agent_scroll = super::scroll::list_scroll_start_to_reveal(
+         *agent_scroll = super::scroll::list_scroll_start_to_reveal_in_section(
              &row_heights,
-@@ -297,7 +308,6 @@ pub(super) fn render_agent_list_with_layout<T>(
+@@ -312,7 +323,6 @@ pub(super) fn render_agent_list_with_layout<T>(
          .max_offset_from_bottom
          .saturating_sub(metrics.offset_from_bottom);
      let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
@@ -870,7 +870,7 @@ index a4492c4..5ec4054 100644
      let mut y = body.y;
      for (index, row) in rows.iter().enumerate().skip(*agent_scroll) {
          let height = row_heights[index].min(body.height);
-@@ -333,3 +343,7 @@ mod names_tests;
+@@ -348,3 +358,7 @@ mod names_tests;
  #[cfg(test)]
  #[path = "agent_connector_tests.rs"]
  mod connector_tests;
@@ -879,19 +879,19 @@ index a4492c4..5ec4054 100644
 +#[path = "agent_wrap_tests.rs"]
 +mod wrap_tests;
 diff --git a/crates/hc-tui/src/chrome/endpoint_agents.rs b/crates/hc-tui/src/chrome/endpoint_agents.rs
-index a777f97..8d0ea21 100644
+index 467dd33..bed09a1 100644
 --- a/crates/hc-tui/src/chrome/endpoint_agents.rs
 +++ b/crates/hc-tui/src/chrome/endpoint_agents.rs
-@@ -145,7 +145,7 @@ pub(super) fn render_expanded_with_compact(
+@@ -158,7 +158,7 @@ pub(super) fn render_expanded_with_compact(
          agent_scroll,
          hits,
          target,
 -        PanelEntry::lines,
 +        |entry, width| entry.lines(width, config),
+         PanelEntry::is_open_header,
          |buffer, rect, entry, hits| match entry {
              PanelEntry::Space {
-                 label,
-@@ -341,18 +341,12 @@ pub(super) enum PanelEntry {
+@@ -356,18 +356,12 @@ pub(super) enum PanelEntry {
  }
  
  impl PanelEntry {
@@ -913,18 +913,18 @@ index a777f97..8d0ea21 100644
          }
      }
 diff --git a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
-index 9028ef2..d1204d1 100644
+index 64e7fd4..6c3ab70 100644
 --- a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
 +++ b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
-@@ -210,7 +210,7 @@ pub(super) fn render_compact_agent_panel(
+@@ -228,7 +228,7 @@ pub(super) fn render_compact_agent_panel(
          agent_scroll,
          hits,
          target,
 -        PanelRow::lines,
 +        |row, width| row.lines(width, config),
+         PanelRow::is_open_header,
          |buffer, rect, row, hits| match row {
              PanelRow::Agent(row) => {
-                 if let Some(meta) = snapshot_agent_meta(snapshot, &row.pane_id) {
 diff --git a/crates/hc-tui/src/chrome/spans.rs b/crates/hc-tui/src/chrome/spans.rs
 index e8ffecd..3a67ae3 100644
 --- a/crates/hc-tui/src/chrome/spans.rs
@@ -1001,7 +1001,7 @@ index 71fc10f..e2d47e1 100644
      }
  }
 diff --git a/docs/sidebar.md b/docs/sidebar.md
-index 33fa5e0..a6ffbe5 100644
+index 78e890c..edf62f3 100644
 --- a/docs/sidebar.md
 +++ b/docs/sidebar.md
 @@ -71,6 +71,28 @@ agent row `claude-code · 2 shells still running`, the same as writing

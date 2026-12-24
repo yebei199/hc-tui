@@ -16,7 +16,7 @@ The code that builds layout actions moves from the app to `placement`, so
 the client and the commands share it.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index d720798..1bd85bc 100644
+index 9e2693d..87a48d5 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -865,7 +865,7 @@ index 84e6b58..f257327 100644
              }
              self.layout_seen = Some(stamp);
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index b39bef2..3eb1233 100644
+index 7185f1b..a08cb83 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
 @@ -108,6 +108,29 @@ async fn serve_until(
@@ -926,7 +926,7 @@ index b39bef2..3eb1233 100644
      let (mut t1_lease, t1_lease_params) = serve_until(&mut requests, &app, "t1", false).await;
      assert!(
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index c36aead..1af0c28 100644
+index 02cbc76..6d018ad 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
 @@ -5,7 +5,8 @@
@@ -939,7 +939,19 @@ index c36aead..1af0c28 100644
  use std::collections::{BTreeMap, BTreeSet};
  
  use super::pane::{OpenIntent, Pane, SizeIntent};
-@@ -37,10 +38,8 @@ struct OwnedSize {
+@@ -31,19 +32,17 @@ struct OwnedSize {
+     /// Previous inventory grid before our latest request, retained while the
+     /// watcher inventory may still report the pre-resize grid.
+     previous: Option<(u16, u16)>,
+-    /// Outer tile inner grid (`pane_inner_rect(info.rect, info.borders)`) when
+-    /// this client last sized the terminal, before scrollbar-gutter reservation.
+-    tile: Option<(u16, u16)>,
++    /// The focused wire opened at a new size; the silent size holder of the
++    /// terminal still has the old one, which would count once that wire goes.
++    holder_lags: bool,
+ }
+ 
+ /// Tracks per-terminal PTY size ownership and pending local layout intent.
  #[derive(Debug)]
  pub(super) struct SizingState {
      core_id: Option<String>,
@@ -950,7 +962,7 @@ index c36aead..1af0c28 100644
      local_geometry: bool,
      local_layout_geometry: bool,
      local_focus_epoch: u64,
-@@ -52,10 +51,8 @@ impl SizingState {
+@@ -55,10 +54,8 @@ impl SizingState {
      pub(super) fn new() -> Self {
          Self {
              core_id: None,
@@ -961,7 +973,7 @@ index c36aead..1af0c28 100644
              local_geometry: false,
              local_layout_geometry: false,
              local_focus_epoch: 0,
-@@ -64,14 +61,6 @@ impl SizingState {
+@@ -67,14 +64,6 @@ impl SizingState {
          }
      }
  
@@ -976,7 +988,7 @@ index c36aead..1af0c28 100644
      /// Deliberate local focus action (tab/pane/workspace/agent navigation,
      /// click, or confirmed local action). Supersedes any older pending
      /// creation focus so a late RPC result cannot steal focus back.
-@@ -79,8 +68,6 @@ impl SizingState {
+@@ -82,8 +71,6 @@ impl SizingState {
      /// Switching to an existing terminal claims size only if this client still
      /// owns that terminal's size; unowned terminals open passively.
      pub(super) fn authorize_local_focus(&mut self) {
@@ -985,7 +997,7 @@ index c36aead..1af0c28 100644
          self.local_geometry = true;
          self.local_focus_epoch = self.local_focus_epoch.saturating_add(1);
          if let Some(effect) = &mut self.pending_effect {
-@@ -97,7 +84,6 @@ impl SizingState {
+@@ -100,7 +87,6 @@ impl SizingState {
      /// Authorizes a specific terminal (new tab/workspace/split, kept worker,
      /// or local zoom target) to claim PTY size immediately on its next open.
      pub(super) fn authorize_claim_terminal(&mut self, terminal: &str) {
@@ -993,7 +1005,7 @@ index c36aead..1af0c28 100644
          self.claim_next.insert(terminal.to_owned());
      }
  
-@@ -116,12 +102,6 @@ impl SizingState {
+@@ -119,12 +105,6 @@ impl SizingState {
          self.local_layout_geometry = true;
      }
  
@@ -1006,9 +1018,39 @@ index c36aead..1af0c28 100644
      pub(super) fn record_submit(&mut self, seq: u64) {
          self.submitted_epochs.insert(seq, self.local_focus_epoch);
      }
-@@ -261,21 +241,21 @@ impl SizingState {
+@@ -247,7 +227,6 @@ impl SizingState {
+                 if entry.requested != grid {
+                     entry.previous = Some(entry.requested);
+                     entry.requested = grid;
+-                    entry.tile = None;
+                 } else if inv_grid == Some(grid) {
+                     entry.previous = None;
+                 }
+@@ -258,43 +237,33 @@ impl SizingState {
+                     OwnedSize {
+                         requested: grid,
+                         previous: inv_grid.filter(|&g| g != grid),
+-                        tile: None,
++                        holder_lags: false,
+                     },
+                 );
+             }
+         }
      }
  
+-    fn record_claimed_tile(
+-        &mut self,
+-        terminal: &str,
+-        grid: (u16, u16),
+-        tile: (u16, u16),
+-        view: &View,
+-    ) {
+-        self.record_claimed(terminal, grid, view);
+-        if let Some(entry) = self.owned.get_mut(terminal) {
+-            entry.tile = Some(tile);
+-        }
+-    }
+-
      /// Consumes the pending focus intent for an active-pane retarget.
 -    /// Claims only when `target` is newly created/authorized or was already
 -    /// locally size-owned during a deliberate local switch.
@@ -1026,31 +1068,70 @@ index c36aead..1af0c28 100644
              return OpenIntent::PASSIVE;
          };
          let authorized = self.claim_next.remove(target);
-         let owned = self.owned.contains_key(target);
+-        let owned = self.owned.contains_key(target);
 -        if authorized || (local_switch && owned) {
-+        if authorized || owned {
++        let owned = self.owned.get(target).map(|size| size.requested);
++        if authorized || owned.is_some() {
              self.record_claimed(target, alloc, view);
++            if let Some(entry) = self.owned.get_mut(target) {
++                entry.holder_lags |= owned.is_some_and(|size| size != alloc);
++            }
              OpenIntent::LOCAL
          } else {
-@@ -295,9 +275,14 @@ impl SizingState {
+             OpenIntent::PASSIVE
+@@ -302,17 +271,10 @@ impl SizingState {
+     }
+ 
+     /// Per-pane sizing and new-lease open intent for one visible tiled pane.
+-    ///
+-    /// When a locally owned pane's outer tile (`tile_grid`) is unchanged and
+-    /// only its inner `alloc` changed (for example, `stable_scrollbar_gutter`
+-    /// toggling 1 column on alt-screen entry/exit), the client still claims the
+-    /// resize without requiring an external `local_geometry` event — while a
+-    /// remote layout split or ratio change alters `tile_grid` and stays passive.
+     pub(super) fn tiled_pane_intent(
+         &mut self,
+         id: &str,
+         alloc: (u16, u16),
+-        tile_grid: (u16, u16),
+         settling: bool,
+         view: &View,
+     ) -> (SizeIntent, OpenIntent) {
+@@ -320,24 +282,18 @@ impl SizingState {
              return (SizeIntent::Passive, OpenIntent::PASSIVE);
          }
          let authorized = self.claim_next.remove(id);
+-        let gutter_change = self
+-            .owned
+-            .get(id)
+-            .is_some_and(|entry| entry.requested != alloc && entry.tile == Some(tile_grid));
 -        let claim = self.local_layout_geometry
 -            || authorized
+-            || gutter_change
 -            || (self.local_geometry && self.owned.contains_key(id));
 +        // Whatever resized the pane (this client, another one, a headless
 +        // command or a neighbour that ended), the owner's terminal follows.
 +        // A pane sized by another client stays passive.
-+        let follows = self
-+            .owned
-+            .get(id)
-+            .is_some_and(|size| self.local_geometry || size.requested != alloc);
++        let follows = self.owned.get_mut(id).is_some_and(|size| {
++            let lagged = std::mem::take(&mut size.holder_lags);
++            self.local_geometry || lagged || size.requested != alloc
++        });
 +        let claim = self.local_layout_geometry || authorized || follows;
          if claim {
-             self.record_claimed(id, alloc, view);
+-            self.record_claimed_tile(id, alloc, tile_grid, view);
++            self.record_claimed(id, alloc, view);
              (SizeIntent::Claim, OpenIntent::LOCAL)
-@@ -319,7 +304,6 @@ impl SizingState {
+         } else {
+-            if let Some(entry) = self.owned.get_mut(id)
+-                && entry.requested == alloc
+-                && entry.tile.is_none()
+-            {
+-                entry.tile = Some(tile_grid);
+-            }
+             (SizeIntent::Passive, OpenIntent::PASSIVE)
+         }
+     }
+@@ -355,10 +311,10 @@ impl SizingState {
          if !settling && !self.awaits_creation() {
              self.local_geometry = false;
              self.local_layout_geometry = false;
@@ -1058,6 +1139,10 @@ index c36aead..1af0c28 100644
          }
      }
  
++    #[cfg(test)]
+     pub(super) fn owns(&self, terminal: &str) -> bool {
+         self.owned.contains_key(terminal)
+     }
 diff --git a/crates/hc-tui/src/app/startup_and_size_tests.rs b/crates/hc-tui/src/app/startup_and_size_tests.rs
 index 5d613e1..90d11f5 100644
 --- a/crates/hc-tui/src/app/startup_and_size_tests.rs
@@ -1171,27 +1256,91 @@ index 5d613e1..90d11f5 100644
 +    let params = opens(&mut requests, "t1").await;
 +    assert!(!params.resumed, "a returning focus keeps the size");
 +}
+diff --git a/crates/hc-tui/src/app/tiled_geometry.rs b/crates/hc-tui/src/app/tiled_geometry.rs
+index 69c59b7..8b66523 100644
+--- a/crates/hc-tui/src/app/tiled_geometry.rs
++++ b/crates/hc-tui/src/app/tiled_geometry.rs
+@@ -59,20 +59,14 @@ impl App {
+         self.sizing
+             .sync_ownership(&self.pane, &self.size_leases, &self.view);
+         for info in infos {
+-            let tile_inner = crate::chrome::panes::pane_inner_rect(info.rect, info.borders);
+             let inner = self
+                 .displayed_pane(&info.id)
+                 .map(|pane| pane_geometry::inner_for(pane, &info, self.shell.pane_scrollbars).0)
+-                .unwrap_or(tile_inner);
++                .unwrap_or_else(|| crate::chrome::panes::pane_inner_rect(info.rect, info.borders));
+             let (cols, rows) = (inner.width.max(1), inner.height.max(1));
+-            let tile_grid = (tile_inner.width.max(1), tile_inner.height.max(1));
+-            let (alloc_intent, lease_open_intent) = self.sizing.tiled_pane_intent(
+-                &info.id,
+-                (cols, rows),
+-                tile_grid,
+-                settling,
+-                &self.view,
+-            );
++            let (alloc_intent, lease_open_intent) =
++                self.sizing
++                    .tiled_pane_intent(&info.id, (cols, rows), settling, &self.view);
+             if info.is_focused && !settling {
+                 self.pane.allocate(cols, rows, alloc_intent);
+             }
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index 277a82d..2c7304b 100644
+index 1bdbbea..2c7304b 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
-@@ -121,14 +121,7 @@ impl App {
+@@ -91,25 +91,6 @@ impl App {
+         // layout write that names the real successor.
+         let previous_tab = self.projection.snapshot.focused_tab_id.clone();
+         let previous_workspace = self.projection.snapshot.focused_workspace_id.clone();
+-        let previous_tab_panes: Vec<String> = previous_tab
+-            .as_ref()
+-            .map(|tab_id| {
+-                self.projection
+-                    .snapshot
+-                    .panes
+-                    .iter()
+-                    .filter(|p| &p.tab_id == tab_id)
+-                    .map(|p| p.pane_id.clone())
+-                    .collect()
+-            })
+-            .unwrap_or_default();
+-        let focused_owned_exited = self
+-            .focused
+-            .clone()
+-            .is_some_and(|id| self.pane_was_locally_owned(&id) && self.exited_naturally(&id));
+-        let owned_pane_exited_in_tab = previous_tab_panes
+-            .iter()
+-            .any(|id| self.pane_was_locally_owned(id) && self.exited_naturally(id));
+         // If the focused terminal fell out of the projected panes,
+         // prefer a sibling in the same tab, then the same workspace —
+         // never a global first pane that could ack another space's work.
+@@ -140,23 +121,7 @@ impl App {
                  })
                  .or_else(|| panes.first())
                  .map(|p| p.pane_id.clone());
 -            if fallback != self.focused {
--                if self.focused.is_some() || self.sizing.is_bootstrapped() {
+-                let keep_local = focused_owned_exited
+-                    && fallback
+-                        .as_deref()
+-                        .is_some_and(|id| self.pane_was_locally_owned(id));
+-                if keep_local {
+-                    self.sizing.authorize_local_focus();
+-                } else if self.focused.is_some() || self.sizing.is_bootstrapped() {
 -                    self.sizing.mark_passive_focus();
 -                } else if fallback.is_some() {
 -                    self.sizing.mark_bootstrapped();
 -                }
 -                self.focused = fallback;
 -            }
+-        }
+-        if owned_pane_exited_in_tab {
+-            self.sizing.authorize_local_geometry();
 +            self.focused = fallback;
          }
          // Probe bookkeeping precedes the reprojection so a fingerprint
          // the publish just invalidated cannot paint a stale Waiting.
-@@ -210,7 +203,6 @@ impl App {
+@@ -238,7 +203,6 @@ impl App {
              current = parent.to_owned();
          }
          if current != original {
@@ -1199,6 +1348,38 @@ index 277a82d..2c7304b 100644
              self.focused = Some(current);
          }
      }
+@@ -274,31 +238,6 @@ impl App {
+         }
+     }
+ 
+-    /// Whether `id` was locally owned for PTY sizing before the latest
+-    /// inventory publish pruned vanished terminals.
+-    fn pane_was_locally_owned(&self, id: &str) -> bool {
+-        self.sizing.owns(id)
+-            || self
+-                .pane
+-                .size_owned_grid()
+-                .is_some_and(|(target, _)| target == id)
+-            || self
+-                .size_leases
+-                .get(id)
+-                .and_then(pane::Pane::size_owned_grid)
+-                .is_some()
+-    }
+-
+-    /// Whether `id` exited on its own (e.g. `Ctrl+D` / `exit`), rather than
+-    /// being closed via a layout-document tombstone from another client.
+-    fn exited_naturally(&mut self, id: &str) -> bool {
+-        let own = self.project_cache.own_document(&self.view);
+-        match self.view.inventory.get(id) {
+-            None => !own.closed.contains_key(id),
+-            Some(term) => term.state == "finished" && own.closed.get(id) != Some(&term.created_ms),
+-        }
+-    }
+-
+     /// Request a surface draw; Source acknowledges only displayed output.
+     pub(super) fn mark_active_seen(&mut self) {
+         // A focus request alone cannot acknowledge unseen output. Source only
 diff --git a/crates/hc-tui/src/cli.rs b/crates/hc-tui/src/cli.rs
 index a4450f8..fbc6b37 100644
 --- a/crates/hc-tui/src/cli.rs
@@ -5047,7 +5228,7 @@ index 0000000..2e657e6
 +    scratch.finish().expect("scratch teardown");
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index c4e58b0..95429a4 100644
+index c156aaf..82d8720 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -28,7 +28,7 @@ retained over older watcher publications and fenced to the core ID.
@@ -5059,7 +5240,7 @@ index c4e58b0..95429a4 100644
  It asks the core about every stored pane its client does not know, the edited
  tab first, for at most half a second per attempt, and removes only those the
  core reports as removed: a core never gives a terminal number out twice, so they
-@@ -72,6 +72,65 @@ does nothing until a request with a new `id` arrives:
+@@ -83,6 +83,65 @@ does nothing until a request with a new `id` arrives:
    when it switches to a different core, becomes the baseline and is not applied.
    The last applied `id` survives reconnects to the same core.
  
@@ -5125,7 +5306,7 @@ index c4e58b0..95429a4 100644
  A floating pane, popup or peek stays with its tab when that agreement renames
  the tab. A client follows the tab's terminals, whichever id they are shown under;
  one started later resolves the id in the float's `hc-tui.owner-tab` label through the
-@@ -116,11 +175,11 @@ startup, then keeps its own independent focus while sharing workspace, tab,
+@@ -127,11 +186,11 @@ startup, then keeps its own independent focus while sharing workspace, tab,
  split, order, and zoom structure. The terminals arrive before the document, so
  the first frame waits up to 50 ms for it. After that the first pane shows, and the
  shared focus replaces it when the document comes, unless the user typed, clicked or

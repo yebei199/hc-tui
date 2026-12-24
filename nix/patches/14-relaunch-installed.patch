@@ -11,7 +11,7 @@ pane at its newest line. Unset, nothing changes. Pictures already drawn in
 panes are not redrawn: the core keeps no pixels.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 9893d40..58def72 100644
+index e72bfbd..0bcf0a0 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -15,6 +15,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -23,7 +23,7 @@ index 9893d40..58def72 100644
  
  ### Changed
 diff --git a/README.md b/README.md
-index 84c47b3..772fc43 100644
+index 116d94e..b8ec992 100644
 --- a/README.md
 +++ b/README.md
 @@ -162,6 +162,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg

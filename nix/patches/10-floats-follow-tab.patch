@@ -7,7 +7,7 @@ tab's terminals. A client started later finds the new id in the layout
 document and ends no float before it has read that document.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 6fb93dc..d720798 100644
+index 227c21d..9e2693d 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -367,7 +367,7 @@ index edebb0c..f76ab65 100644
                      .key
                      .as_ref()
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index d848d59..277a82d 100644
+index 5a8d3a2..1bdbbea 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
 @@ -48,6 +48,7 @@ impl App {
@@ -399,10 +399,10 @@ index 4b508b8..55466ea 100644
  
  #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 diff --git a/docs/layout.md b/docs/layout.md
-index 024b2f7..c4e58b0 100644
+index 09de6d7..c156aaf 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
-@@ -72,6 +72,11 @@ does nothing until a request with a new `id` arrives:
+@@ -83,6 +83,11 @@ does nothing until a request with a new `id` arrives:
    when it switches to a different core, becomes the baseline and is not applied.
    The last applied `id` survives reconnects to the same core.
  

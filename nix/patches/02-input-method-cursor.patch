@@ -7,7 +7,7 @@ somewhere else. `[experimental] reveal_hidden_cursor_for_cjk_ime`,
 keep the host cursor at the focused program's position. Off by default.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 357b61e..1bc4ce4 100644
+index f885641..f10ca76 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
@@ -88,10 +88,10 @@ index 0000000..660a8b4
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/draw.rs b/crates/hc-tui/src/app/draw.rs
-index aefc11d..c8a2731 100644
+index 8d3c066..3472441 100644
 --- a/crates/hc-tui/src/app/draw.rs
 +++ b/crates/hc-tui/src/app/draw.rs
-@@ -327,7 +327,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+@@ -333,7 +333,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
              }
          }
          if info.is_focused {

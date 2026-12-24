@@ -15,7 +15,7 @@ placement, scans all placements to allocate an id or clones the pane name
 per pair of placements.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 544a3bb..9893d40 100644
+index a492cf4..e72bfbd 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -14,6 +14,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -1209,10 +1209,10 @@ index 0000000..2556f62
 +    assert!(places(&vt).is_empty());
 +}
 diff --git a/docs/parity.md b/docs/parity.md
-index d843888..726999c 100644
+index 64587ff..9f3e726 100644
 --- a/docs/parity.md
 +++ b/docs/parity.md
-@@ -590,7 +590,8 @@ Everything else on the compared surfaces still diffs normally.
+@@ -591,7 +591,8 @@ Everything else on the compared surfaces still diffs normally.
    user explicitly set `kitty_graphics = true`. Setting `kitty_graphics = false` disables inline images even on capable
    hosts. Everything painted over the pane surface occludes the images behind it — popups, floating panes, menus, modals,
    notices, the mode bar and the copy-mode marks — by cropping each placement at cell boundaries, the same rule as

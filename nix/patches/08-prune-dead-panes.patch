@@ -10,7 +10,7 @@ Writers that collide now retry with short random pauses for up to three
 seconds. Eight immediate attempts were not enough for about ten writers.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 70a244a..f99fb02 100644
+index 28718c5..2dfc73c 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -20,6 +20,8 @@ All notable changes to hc-tui are documented here. The format follows
@@ -902,7 +902,7 @@ index 0000000..ddf91a3
 +        .collect()
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 63d5e6f..8ff34f6 100644
+index 9f761f9..8832aec 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -16,7 +16,8 @@ saved trees, stale/cross-tab members are pruned for display, and closed records

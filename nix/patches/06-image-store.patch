@@ -9,7 +9,7 @@ Past it, the pane hidden longest loses its images and keeps its text.
 Panes on screen are never touched by that limit.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84485e9..c295ba8 100644
+index 04ba2a3..7d78e4f 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -20,6 +20,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -18,7 +18,7 @@ index 84485e9..c295ba8 100644
  - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 +- Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
- ## 0.1.53 — 2026-12-23
+ ## 0.1.56 — 2026-12-24
  
 diff --git a/crates/hc-tui/src/app/image_budget.rs b/crates/hc-tui/src/app/image_budget.rs
 new file mode 100644

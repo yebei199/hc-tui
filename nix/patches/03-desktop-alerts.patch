@@ -9,7 +9,7 @@ terminal notification and the bell stay as the fallback. Unusable sound
 files are reported as config diagnostics at startup.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 1bc4ce4..4c354ec 100644
+index f10ca76..3404f2e 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,8 @@ All notable changes to hc-tui are documented here. The format follows
@@ -1199,10 +1199,10 @@ index 0000000..a9d2e32
 +    }
 +}
 diff --git a/docs/parity.md b/docs/parity.md
-index e3c4a69..6cac13a 100644
+index 92fb6d1..0e12abb 100644
 --- a/docs/parity.md
 +++ b/docs/parity.md
-@@ -814,12 +814,15 @@ Everything else on the compared surfaces still diffs normally.
+@@ -815,12 +815,15 @@ Everything else on the compared surfaces still diffs normally.
    visible card/banner, OSC 9/99 bytes and `prefix+o` focus are byte/frame
    identical; only the trigger evidence is a word diff instead of a server
    event.
@@ -1224,7 +1224,7 @@ index e3c4a69..6cac13a 100644
  - **Terminal bell accounting.** hc's core has no `TerminalBell` message, so
    hc-tui counts BEL bytes inside its VT emulator and forwards them to the
    host in 64-byte chunks. The wire effect is identical to the reference's
-@@ -848,10 +851,14 @@ Everything else on the compared surfaces still diffs normally.
+@@ -849,10 +852,14 @@ Everything else on the compared surfaces still diffs normally.
    through `insert_copy_search_text`, exactly like the reference's Paste
    arm; the image-paste key is also consumed inside copy mode rather
    than pasting into the pane.

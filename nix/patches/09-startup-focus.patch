@@ -6,7 +6,7 @@ now waits up to 50 ms for the document. When it comes later, the shared
 focus still replaces the first pane, unless the user has acted by then.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index f99fb02..6fb93dc 100644
+index 2dfc73c..227c21d 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -110,21 +110,20 @@ index 47a2549..84e6b58 100644
                  return;
              }
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index 0f5a4cd..b39bef2 100644
+index 4aaacf7..7185f1b 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
-@@ -689,3 +689,6 @@ async fn pending_local_creation_claims_when_inventory_arrives_unless_superseded(
-     app.reconcile_published_view();
-     assert_eq!(app.focused.as_deref(), Some("t2"));
+@@ -983,3 +983,5 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
+         "remote close fallback must remain passive"
+     );
  }
-+
 +#[path = "startup_and_size_tests.rs"]
 +mod startup_and_size;
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index 4bbc351..c36aead 100644
+index 0caf861..02cbc76 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
-@@ -89,6 +89,11 @@ impl SizingState {
+@@ -92,6 +92,11 @@ impl SizingState {
          }
      }
  
@@ -366,10 +365,10 @@ index 0000000..d1245d9
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index 817995d..d848d59 100644
+index e01f7e4..5a8d3a2 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
-@@ -96,7 +96,7 @@ impl App {
+@@ -115,7 +115,7 @@ impl App {
          // Resolve it before the single finalizing refresh below; the
          // provisional `project` runs through the incremental cache so an
          // unchanged endpoint never re-reads its structure.
@@ -423,10 +422,10 @@ index 91e1ef2..6d5a778 100644
          connected.expect("the session never connected")
      };
 diff --git a/docs/layout.md b/docs/layout.md
-index 8ff34f6..024b2f7 100644
+index 8832aec..09de6d7 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
-@@ -107,8 +107,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus
+@@ -118,8 +118,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus
  cached off-tab LRU panes retain their existing size lease so returning does
  not resize the program. Observers and silent size holders never send human
  input or focus. Each client restores the last shared `document.focus` once at

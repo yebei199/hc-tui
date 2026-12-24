@@ -8,7 +8,7 @@ painted over them. They go away when the popup closes or the float hides.
 An open popup also follows changes of the host's colors and cell size.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index c295ba8..70a244a 100644
+index 7d78e4f..28718c5 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -12,6 +12,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -20,7 +20,7 @@ index c295ba8..70a244a 100644
  ### Changed
  
 diff --git a/README.md b/README.md
-index 1365ddb..84c47b3 100644
+index bcc3c6e..116d94e 100644
 --- a/README.md
 +++ b/README.md
 @@ -131,7 +131,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
@@ -517,7 +517,7 @@ index 29f8de1..90c31b6 100644
                      Some(Spec {
                          terminal: old_target.clone(),
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index 38aa724..0f5a4cd 100644
+index 8268670..4aaacf7 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
 @@ -252,7 +252,7 @@ async fn per_client_focus_bootstraps_once_passively_then_ignores_remote_focus()
@@ -530,7 +530,7 @@ index 38aa724..0f5a4cd 100644
          terminal: "t2".into(),
          role: Role::Observe,
 diff --git a/crates/hc-tui/src/app/worker_popup.rs b/crates/hc-tui/src/app/worker_popup.rs
-index 428d40c..82648fa 100644
+index 40155d4..77c800c 100644
 --- a/crates/hc-tui/src/app/worker_popup.rs
 +++ b/crates/hc-tui/src/app/worker_popup.rs
 @@ -150,7 +150,7 @@ impl App {

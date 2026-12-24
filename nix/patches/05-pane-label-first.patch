@@ -6,7 +6,7 @@ label now comes first everywhere. This differs from herdr 0.9.5 on purpose;
 panes without a label are unchanged.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 41d1e19..84485e9 100644
+index 285412c..04ba2a3 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -13,6 +13,10 @@ All notable changes to hc-tui are documented here. The format follows
@@ -60,19 +60,19 @@ index b1324bb..705af59 100644
              app.shell
                  .show_agent_labels_on_pane_borders
 diff --git a/crates/hc-tui/src/app/pane_geometry_selection_tests.rs b/crates/hc-tui/src/app/pane_geometry_selection_tests.rs
-index 1a4dca7..4456270 100644
+index 9742881..cfb3688 100644
 --- a/crates/hc-tui/src/app/pane_geometry_selection_tests.rs
 +++ b/crates/hc-tui/src/app/pane_geometry_selection_tests.rs
-@@ -44,8 +44,6 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
-     term.status = Some(record("working", "root-app", "root-title"));
-     term.records
-         .insert("child".into(), record("error", "child-app", "child-title"));
+@@ -46,8 +46,6 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
+         "child".into(),
+         record("future-state", "child-app", "child-title"),
+     );
 -    term.labels
 -        .insert("herdr.title".into(), "manual-title".into());
      let mut app = app_with(term.clone());
      let row = &app.projection.snapshot.agents[0];
-     assert_eq!(row.agent_status, AgentStatus::Working);
-@@ -53,17 +51,35 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
+     assert_eq!(row.agent_status, AgentStatus::Idle);
+@@ -55,13 +53,9 @@ async fn agent_border_uses_the_same_selected_record_as_the_snapshot() {
      assert_eq!(row.title.as_deref(), Some("root-title"));
      assert_eq!(border_label(&app, "t1").as_deref(), Some("root-title"));
  
@@ -86,6 +86,9 @@ index 1a4dca7..4456270 100644
 +    replace(&mut app, 2, &term);
      assert!(app.projection.snapshot.agents.is_empty());
      assert_eq!(border_label(&app, "t1").as_deref(), Some("child-title"));
+ }
+@@ -92,6 +86,28 @@ async fn error_record_beats_auxiliary_idle_or_working_in_snapshot_and_border() {
+     assert_eq!(border_label(&app, "t1").as_deref(), Some("child-error"));
  }
  
 +#[tokio::test]
@@ -114,10 +117,10 @@ index 1a4dca7..4456270 100644
  async fn unselected_completion_is_retained_and_acknowledged_for_the_agent() {
      let mut term = agent("t1", "working");
 diff --git a/crates/hc-tui/src/chrome/agent_rows.rs b/crates/hc-tui/src/chrome/agent_rows.rs
-index a8903c3..46d20cd 100644
+index 6c71de9..2ac72a9 100644
 --- a/crates/hc-tui/src/chrome/agent_rows.rs
 +++ b/crates/hc-tui/src/chrome/agent_rows.rs
-@@ -338,10 +338,10 @@ pub(crate) fn agent_row(
+@@ -349,10 +349,10 @@ pub(crate) fn agent_row(
              workspace: naming.workspace.unwrap_or(&workspace.label),
              tab: tab_label.filter(|_| !naming.hide_tab),
              pane: naming.pane_and_titles.or_else(|| {
@@ -320,10 +323,10 @@ index 80abcbe..7e9f52b 100644
  fn a_collapsed_worktree_group_shows_only_the_parents_own_tabs() {
      let tree = |linked: bool| {
 diff --git a/docs/parity.md b/docs/parity.md
-index 6cac13a..305cf3d 100644
+index 0e12abb..43fdbd8 100644
 --- a/docs/parity.md
 +++ b/docs/parity.md
-@@ -619,6 +619,13 @@ Everything else on the compared surfaces still diffs normally.
+@@ -620,6 +620,13 @@ Everything else on the compared surfaces still diffs normally.
    deliberate, user-requested addition beyond the pinned source; a parity
    checkpoint whose only difference is the list's position after a focus
    change is documented here rather than treated as a bug.
@@ -338,7 +341,7 @@ index 6cac13a..305cf3d 100644
    an owned restart (the epoch changes, existing markers baseline into the new
    epoch). Herdr's `server live-handoff` replaces the server but resets
 diff --git a/docs/sidebar.md b/docs/sidebar.md
-index a6ffbe5..97546bf 100644
+index edf62f3..d54b05a 100644
 --- a/docs/sidebar.md
 +++ b/docs/sidebar.md
 @@ -231,6 +231,14 @@ These feed separate reference fields. The ported renderer decides title
@@ -362,6 +365,6 @@ index a6ffbe5..97546bf 100644
  - **`pinned_agents`** (default `true`, active when no view filter is set in single- and multi-endpoint expanded panels): moves pinned agents to a collapsible `▾ pinned N` / `▸ pinned N` group at the top of the agents panel (omitted when `N == 0` or only stale IDs exist, defaulting expanded unless manually toggled in `agent_pinned_group_expanded`). Pinning takes precedence over `fold_idle_agents` so pinned all-`Idle` subtrees stay in `pinned`. When `nest_worker_terminals = true`, pinning or unpinning a nested child resolves to its enclosing depth-0 subtree root and moves the full subtree together while preserving `fold_worker_helpers` peek-through and coherent connectors; when flat (`nest_worker_terminals = false` or `priority`), rows pin individually. Per-endpoint pins persist in `pinned_agents` and `remote_pinned_agents`. Toggle via header click, agent right-click (**Pin agent** / **Unpin agent**), footer `menu` (`pin agent` / `unpin agent` and `toggle pinned agents`), or `[keys]` actions `toggle_pin_agent` / `toggle_pinned_agents`.
 -- **`workspace_tab_rows`** (hc-tui only, default `false`): adds child rows under each workspace in the `spaces` and `machines` trees, after the workspace's own rows (and its branch line). A workspace with two or more tabs, or a tab holding two or more visible agents lists every tab on its own row with the tab's status icon, and under a tab with two or more visible agents one row per agent with that agent's status, named by its pane name, else its title, else its app name, else its pane id, so agents of one app are told apart by their titles. Hidden worker popups get no row but still count in their tab's status; a tab with no agent shows `·`. The workspace's active tab is bold. In the workspace you are in, the focus background moves from the workspace row to the child row of the focused place: the focused pane's agent row when its tab lists agents, else the active tab's row, as wide as the workspace highlight; the workspace row keeps its bold name. A workspace without child rows, or whose focused row was cut off, keeps the background on its own row, and other workspaces' active tabs stay bold without one. Rows use `├` / `└` connectors and nest one level deeper under worktree children. A workspace with linked worktrees listed below it draws a `│` rail beside its own rows, so the worktrees read as its siblings, not as tabs. Rows dim with their workspace on a machine that is not online. A collapsed worktree group lists the parent's own tabs, plus those of its focused child, and a collapsed machine shows none. The rows add to their workspace's height, so the list scrolls when they do not all fit; when one workspace's rows would not fit the sidebar on their own (in the `machines` tree, with their machine's heading above them), they end with a `+N more` row. Clicking a tab row focuses that tab, an agent row its pane, and `+N more` the workspace, on local and remote machines. It applies only to the expanded sidebar, not to `compact_sidebar`, the collapsed strip or `"rail"`, or the mobile layout.
 +- **`workspace_tab_rows`** (hc-tui only, default `false`): adds child rows under each workspace in the `spaces` and `machines` trees, after the workspace's own rows (and its branch line). A workspace with two or more tabs, or a tab holding two or more visible agents lists every tab on its own row with the tab's status icon, and under a tab with two or more visible agents one row per agent with that agent's status, named by its manual label, else its pane name, else its title, else its app name, else its pane id, so agents of one app are told apart by their titles. Hidden worker popups get no row but still count in their tab's status; a tab with no agent shows `·`. The workspace's active tab is bold. In the workspace you are in, the focus background moves from the workspace row to the child row of the focused place: the focused pane's agent row when its tab lists agents, else the active tab's row, as wide as the workspace highlight; the workspace row keeps its bold name. A workspace without child rows, or whose focused row was cut off, keeps the background on its own row, and other workspaces' active tabs stay bold without one. Rows use `├` / `└` connectors and nest one level deeper under worktree children. A workspace with linked worktrees listed below it draws a `│` rail beside its own rows, so the worktrees read as its siblings, not as tabs. Rows dim with their workspace on a machine that is not online. A collapsed worktree group lists the parent's own tabs, plus those of its focused child, and a collapsed machine shows none. The rows add to their workspace's height, so the list scrolls when they do not all fit; when one workspace's rows would not fit the sidebar on their own (in the `machines` tree, with their machine's heading above them), they end with a `+N more` row. Clicking a tab row focuses that tab, an agent row its pane, and `+N more` the workspace, on local and remote machines. It applies only to the expanded sidebar, not to `compact_sidebar`, the collapsed strip or `"rail"`, or the mobile layout.
- - **Reveal without render-time mutation:** rendering indicates focus inside a folded subtree, collapsed `pinned` header, or collapsed `idle` group without modifying saved preferences. Explicit keyboard navigation (`NextAgent`, `PreviousAgent`, `FocusAgent`) unfolds the `pinned` group, `idle` group, and non-`Blocked` helper ancestors as needed without spuriously expanding `idle` or a collapsed source space for pinned targets, while navigating to a peeking `Blocked` helper leaves non-`Blocked` siblings folded.
+ - **Reveal without render-time mutation:** rendering indicates focus inside a folded subtree, collapsed `pinned` header, or collapsed `idle` group without modifying saved preferences. Explicit keyboard navigation (`NextAgent`, `PreviousAgent`, `FocusAgent`) unfolds the `pinned` group, `idle` group, and non-urgent (`!Blocked && !Error`) helper ancestors as needed without spuriously expanding `idle` or a collapsed source space for pinned targets, while navigating to a peeking `Blocked`/`Error` helper leaves non-urgent siblings folded.
  
  ## Compact sidebar
