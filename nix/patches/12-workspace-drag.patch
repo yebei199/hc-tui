@@ -1,0 +1,1929 @@
+feat(sidebar): drag workspaces to reorder them
+
+herdr 0.9.5 lets a workspace row be dragged to another place in the
+sidebar. The port already waited for the release of a row press and could
+draw the dragged row and the drop line, but nothing connected the two.
+
+A drag now moves a workspace among those of its machine. A repository's
+checkout takes its linked worktrees along, and nothing lands between them.
+All expanded sidebars support it, the multi-machine ones included.
+
+hc has no RPC for a workspace order, so it is kept in the shared layout
+document as a new optional field, next to the tab order it works like. The
+schema stays 1: older clients preserve the field.
+
+A drag is cancelled by a release beside the sidebar, unlike herdr, and by an
+overlay that opens during it: the overlay takes the release, and the grab
+would otherwise survive to reorder on a later one.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1bd85bc..544a3bb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ### Added
+ 
++- Workspaces can be reordered by dragging their rows in the expanded sidebar (default, compact and multi-machine), like herdr 0.9.5. A repository's checkout moves together with its linked worktrees, and a row stays on its own machine. The order is kept in the shared `hc-tui` layout document, so every client shows it; the `herdr-app` document is not written (#173).
+ - hc-tui only: `hc-tui layout show|run|rename|close|focus` are headless commands over the shared layout, so scripts and services can open a tab, workspace or split with its ratio, name things, close and focus panes, and read the whole tree as JSON without touching the layout document. They work inside hc terminals, with or without a running client, and never start a stopped local core (exit code 3). See [layout](docs/layout.md).
+ - hc-tui only: `[ui.sidebar.agents] wrap_rows = true` (default `false`) continues an agent row that does not fit the sidebar on a second line under its first text token, then `…`, instead of cutting it at one line. Clicks, scrolling, tree connectors and the focused background follow the taller row; `compact_sidebar` keeps one line per agent.
+ - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
+diff --git a/crates/hc-tui/src/app/dialogs.rs b/crates/hc-tui/src/app/dialogs.rs
+index b845202..61d5ec0 100644
+--- a/crates/hc-tui/src/app/dialogs.rs
++++ b/crates/hc-tui/src/app/dialogs.rs
+@@ -49,7 +49,7 @@ pub(super) struct Dialog {
+ impl App {
+     pub(super) fn open_dialog(&mut self, target: Target, body: Body) {
+         self.release_pane_mouse();
+-        self.chrome_drag = None;
++        self.end_presses();
+         self.dialog = Some(Dialog {
+             core: self
+                 .view
+diff --git a/crates/hc-tui/src/app/draw.rs b/crates/hc-tui/src/app/draw.rs
+index c8a2731..20efbde 100644
+--- a/crates/hc-tui/src/app/draw.rs
++++ b/crates/hc-tui/src/app/draw.rs
+@@ -91,6 +91,14 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+     let restart_ready = app.restart_ready.clone();
+     let update_badge =
+         crate::chrome::render::UpdateBadge::new(update_latest.as_deref(), restart_ready.as_deref());
++    let (dragged_workspace, workspace_drop_indicator_row) =
++        match (&app.chrome_drag, &app.workspace_press) {
++            (Some(super::mouse::ChromeDrag::Workspace { drop }), Some(press)) => (
++                Some((&press.endpoint_id, press.workspace_id.as_str())),
++                drop.map(|drop| drop.row),
++            ),
++            _ => (None, None),
++        };
+     let state = crate::chrome::render::ShellRenderState {
+         machine_diagnostics: &app.shell_state.machine_diagnostics,
+         endpoints: &app.projection.endpoints,
+@@ -119,8 +127,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+         tab_drag_insert_index: app.tab_drag_index,
+         selected_workspace_id: app.navigate_target.as_ref(),
+         reveal_navigation_workspace: &mut app.shell_state.reveal_navigation_workspace,
+-        dragged_workspace_id: None,
+-        workspace_drop_indicator_row: None,
++        dragged_workspace,
++        workspace_drop_indicator_row,
+         update_badge,
+         compact: app
+             .shell_state
+diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
+index 0d9d3b5..1966c86 100644
+--- a/crates/hc-tui/src/app/init.rs
++++ b/crates/hc-tui/src/app/init.rs
+@@ -251,6 +251,7 @@ impl App {
+             last_pane_click: None,
+             workspace_press: None,
+             tab_press: None,
++            overlays_seen: 0,
+             tab_drag_index: None,
+             tab_dragged: false,
+             interaction_core: None,
+diff --git a/crates/hc-tui/src/app/layout_mouse.rs b/crates/hc-tui/src/app/layout_mouse.rs
+index a56d547..4aa3bd0 100644
+--- a/crates/hc-tui/src/app/layout_mouse.rs
++++ b/crates/hc-tui/src/app/layout_mouse.rs
+@@ -15,11 +15,7 @@ impl App {
+     pub(super) fn fence_chrome_core(&mut self) {
+         let current = self.view.core.as_ref().map(|c| c.id.clone());
+         if self.interaction_core != current {
+-            self.chrome_drag = None;
+-            self.tab_press = None;
+-            self.workspace_press = None;
+-            self.tab_dragged = false;
+-            self.tab_drag_index = None;
++            self.end_presses();
+             self.interaction_core = current;
+         }
+     }
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index aea3fcb..8fc0277 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -107,6 +107,7 @@ mod word_selection;
+ mod worker_popup;
+ mod worker_popup_mouse;
+ mod worker_popup_titlebar;
++mod workspace_drag;
+ mod worktree;
+ mod worktree_input;
+ mod worktree_remove;
+@@ -394,6 +395,8 @@ pub struct App {
+     /// Pressed-but-unreleased workspace/tab rows.
+     workspace_press: Option<mouse::WorkspacePress>,
+     tab_press: Option<mouse::TabPress>,
++    /// `open_overlays` as of the last turn: a new one ends every press.
++    overlays_seen: u16,
+     tab_drag_index: Option<usize>,
+     tab_dragged: bool,
+     interaction_core: Option<String>,
+diff --git a/crates/hc-tui/src/app/mod_tests/focus_request_gates.rs b/crates/hc-tui/src/app/mod_tests/focus_request_gates.rs
+index 8165318..e786662 100644
+--- a/crates/hc-tui/src/app/mod_tests/focus_request_gates.rs
++++ b/crates/hc-tui/src/app/mod_tests/focus_request_gates.rs
+@@ -28,7 +28,7 @@ fn request_t2(app: &mut App, id: &str, version: u64) {
+     );
+ }
+ 
+-fn file_preview(app: &mut App) {
++pub(super) fn file_preview(app: &mut App) {
+     app.file_preview = Some(super::super::file_preview::FilePreviewModal {
+         seq: 1,
+         machine: None,
+@@ -56,7 +56,7 @@ fn file_preview(app: &mut App) {
+     });
+ }
+ 
+-fn popup(app: &mut App) {
++pub(super) fn popup(app: &mut App) {
+     let pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
+     app.popup = Some(popup::PopupState {
+         pane,
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index f7095b7..14252a3 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -113,6 +113,7 @@ mod worker_popup_life;
+ mod worker_popup_nav;
+ mod worker_popup_open;
+ mod worker_status;
++mod workspace_drag;
+ mod workspace_rename_dialog;
+ mod worktree;
+ mod worktree_modal;
+diff --git a/crates/hc-tui/src/app/mod_tests/sidebar_rail.rs b/crates/hc-tui/src/app/mod_tests/sidebar_rail.rs
+index b8616bf..34aa93b 100644
+--- a/crates/hc-tui/src/app/mod_tests/sidebar_rail.rs
++++ b/crates/hc-tui/src/app/mod_tests/sidebar_rail.rs
+@@ -374,7 +374,7 @@ pub(super) fn draw_rail_dragged(
+         tab_drag_insert_index: None,
+         selected_workspace_id: None,
+         reveal_navigation_workspace: &mut app.shell_state.reveal_navigation_workspace,
+-        dragged_workspace_id: Some(dragged_id),
++        dragged_workspace: Some((&ClientEndpointId::Local, dragged_id)),
+         workspace_drop_indicator_row: None,
+         update_badge: crate::chrome::render::UpdateBadge::None,
+         compact: crate::chrome::sidebar_compact::CompactRenderContext::default(),
+diff --git a/crates/hc-tui/src/app/mod_tests/sidebar_space_marks.rs b/crates/hc-tui/src/app/mod_tests/sidebar_space_marks.rs
+index d9955f7..1f7f83e 100644
+--- a/crates/hc-tui/src/app/mod_tests/sidebar_space_marks.rs
++++ b/crates/hc-tui/src/app/mod_tests/sidebar_space_marks.rs
+@@ -184,7 +184,7 @@ fn render_with_drag(
+         tab_drag_insert_index: None,
+         selected_workspace_id: None,
+         reveal_navigation_workspace: &mut app.shell_state.reveal_navigation_workspace,
+-        dragged_workspace_id: Some(dragged_id),
++        dragged_workspace: Some((&ClientEndpointId::Local, dragged_id)),
+         workspace_drop_indicator_row: None,
+         update_badge: crate::chrome::render::UpdateBadge::new(None, None),
+         compact: app
+diff --git a/crates/hc-tui/src/app/mod_tests/sidebar_tab_rows_worktree.rs b/crates/hc-tui/src/app/mod_tests/sidebar_tab_rows_worktree.rs
+index 303720c..3d06b91 100644
+--- a/crates/hc-tui/src/app/mod_tests/sidebar_tab_rows_worktree.rs
++++ b/crates/hc-tui/src/app/mod_tests/sidebar_tab_rows_worktree.rs
+@@ -11,7 +11,12 @@ use ratatui::layout::Rect;
+ 
+ /// `tabbed` in a checkout of the repository `acme-shop`: the main one, or
+ /// a linked worktree named `checkout`.
+-fn in_checkout(mut term: Terminal, core: &str, checkout: &str, linked: bool) -> Terminal {
++pub(super) fn in_checkout(
++    mut term: Terminal,
++    core: &str,
++    checkout: &str,
++    linked: bool,
++) -> Terminal {
+     term.repository = Some(RepositoryFacts {
+         core_id: core.into(),
+         cwd: format!("/home/user/{checkout}"),
+diff --git a/crates/hc-tui/src/app/mod_tests/workspace_drag.rs b/crates/hc-tui/src/app/mod_tests/workspace_drag.rs
+new file mode 100644
+index 0000000..9230612
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/workspace_drag.rs
+@@ -0,0 +1,466 @@
++//! Reordering workspaces by dragging their sidebar rows (herdr 0.9.5).
++use super::endpoint_nav::{app_multi, pending_attach, remote};
++use super::focus_request_gates::{file_preview, popup};
++use super::image_paste::{core_id, operations, settle};
++use super::sidebar_tab_rows::tabbed;
++use super::sidebar_tab_rows_worktree::in_checkout;
++use super::*;
++use crate::app::input::{MouseButton, MouseEventKind};
++use crate::app::mouse::ChromeDrag;
++use crate::app::wake::WakeKind;
++use crate::input::KeybindAction as A;
++use crate::sidebar::fixture::machine;
++use hc_proto::terminal::Terminal as Term;
++use ratatui::layout::Rect;
++use serde_json::{Value, json};
++
++const H: u16 = 40;
++
++/// Puts an overlay up and takes it down again.
++type Overlay = (fn(&mut App), fn(&mut App));
++
++fn drag_app(terms: Vec<Term>, machines: Vec<hc_proto::machine::MachineView>) -> App {
++    let focused = terms[0].address.clone();
++    let mut app = app_multi(terms, machines);
++    pending_attach(&mut app);
++    core_id(&mut app, "core-fake-1");
++    app.focused = Some(focused);
++    app.reconcile_published_view();
++    draw_to(&mut app, 100, H);
++    app
++}
++
++fn plain(address: &str, space: &str) -> Term {
++    tabbed(address, space, "tab", None)
++}
++
++/// Local workspaces `one`, `two` and `three`; `one` is focused.
++fn three() -> App {
++    let spaces = [("t1", "one"), ("t2", "two"), ("t3", "three")];
++    drag_app(spaces.map(|(t, s)| plain(t, s)).to_vec(), vec![])
++}
++
++fn row(app: &App, endpoint: &ClientEndpointId, label: &str) -> Rect {
++    let snapshot = app.endpoint_snapshot(endpoint).unwrap();
++    let mut spaces = snapshot.workspaces.iter();
++    let space = spaces.find(|w| w.label == label).unwrap();
++    app.hit_map
++        .workspaces
++        .iter()
++        .find(|hit| &hit.endpoint_id == endpoint && hit.workspace_id == space.workspace_id)
++        .unwrap_or_else(|| panic!("no row for {label}"))
++        .rect
++}
++
++fn local(app: &App, label: &str) -> Rect {
++    row(app, &ClientEndpointId::Local, label)
++}
++
++fn mouse(app: &mut App, kind: MouseEventKind, (col, row): (u16, u16)) {
++    app.on_mouse(input::MouseInput {
++        kind,
++        col,
++        row,
++        mods: hc_vt::Mods::NONE,
++        sgr_position: None,
++    });
++}
++
++fn grab(app: &mut App, rect: Rect, to: (u16, u16)) {
++    mouse(app, MouseEventKind::Down(MouseButton::Left), (3, rect.y));
++    mouse(app, MouseEventKind::Drag(MouseButton::Left), to);
++}
++
++fn release(app: &mut App, at: (u16, u16)) {
++    mouse(app, MouseEventKind::Up(MouseButton::Left), at);
++}
++
++/// `three()` with its layout writes observed, and the rows of `one` and `three`.
++fn watched() -> (App, mpsc::Receiver<crate::testcore::FakeCore>, Rect, Rect) {
++    let mut app = three();
++    let rx = operations(&mut app);
++    let (one, three) = (local(&app, "one"), local(&app, "three"));
++    (app, rx, one, three)
++}
++
++/// The row of the drop line, `None` when nothing would move.
++fn drop_row(app: &App) -> Option<u16> {
++    match &app.chrome_drag {
++        Some(ChromeDrag::Workspace { drop }) => drop.map(|drop| drop.row),
++        _ => None,
++    }
++}
++
++fn sidebar(app: &mut App) -> Vec<String> {
++    let lines = screen_lines(&draw_to(app, 100, H)).into_iter();
++    lines.map(|line| line.chars().take(26).collect()).collect()
++}
++
++/// Answer the layout write a release asked for on an empty document, take the
++/// result over like the client does, and return the stored order.
++async fn commit(app: &mut App, rx: &mut mpsc::Receiver<crate::testcore::FakeCore>) -> Value {
++    let mut core = rx.recv().await.unwrap();
++    let server = tokio::spawn(async move {
++        core.read_hello().await;
++        core.answer_hello(true, &["doc.get", "doc.set"], &[]).await;
++        let mut stored = Value::Null;
++        for (method, reply) in [
++            ("doc.get", json!({"version":1,"value":null})),
++            ("doc.set", json!({"version":2})),
++        ] {
++            let request = core.read_request().await;
++            assert_eq!(request["method"], method);
++            core.reply(&request["id"], reply).await;
++            stored = request["params"]["value"]["spaces"].clone();
++        }
++        stored
++    });
++    settle(app).await;
++    server.await.unwrap()
++}
++
++#[tokio::test]
++async fn a_drag_shows_its_landing_line_and_the_release_reorders() {
++    let (mut app, mut rx, one, three) = watched();
++    let top = (3, one.y - 1);
++    grab(&mut app, three, top);
++    assert_eq!(drop_row(&app), Some(top.1));
++    let lines = sidebar(&mut app);
++    assert!(lines[usize::from(top.1)].starts_with(&"─".repeat(25)));
++    let screen = draw_to(&mut app, 100, H);
++    let dragged = &screen.buffer()[(1, three.y)];
++    assert_eq!(dragged.bg, app.shell.palette.surface1);
++
++    release(&mut app, top);
++    assert!(app.chrome_drag.is_none() && app.workspace_press.is_none());
++    let stored = commit(&mut app, &mut rx).await;
++    assert_eq!(
++        stored,
++        json!({"":["space:5:three","space:3:one","space:3:two"]})
++    );
++    let labels: Vec<_> = app
++        .projection
++        .snapshot
++        .workspaces
++        .iter()
++        .map(|w| (w.number, w.label.as_str()))
++        .collect();
++    assert_eq!(labels, [(1, "three"), (2, "one"), (3, "two")]);
++    let whole = sidebar(&mut app).join("\n");
++    let at = |label: &str| whole.find(label).unwrap();
++    assert!(at("three") < at("one") && at("one") < at("two"), "{whole}");
++    assert_eq!(app.focused.as_deref(), Some("t1"), "a drag never focuses");
++}
++
++#[tokio::test]
++async fn the_blank_space_under_the_list_is_its_end() {
++    let (mut app, mut rx, one, three) = watched();
++    grab(&mut app, one, (3, three.bottom() + 3));
++    assert_eq!(drop_row(&app), Some(three.bottom()));
++    release(&mut app, (3, three.bottom() + 3));
++    let stored = commit(&mut app, &mut rx).await;
++    assert_eq!(
++        stored,
++        json!({"":["space:3:two","space:5:three","space:3:one"]})
++    );
++}
++
++#[tokio::test]
++async fn a_release_that_moves_nothing_is_a_click_only_near_the_press() {
++    let mut app = three();
++    let mut rx = operations(&mut app);
++    let two = local(&app, "two");
++    grab(&mut app, two, (4, two.y));
++    release(&mut app, (4, two.y));
++    assert_eq!(app.focused.as_deref(), Some("t2"));
++
++    let mut far = three();
++    let mut far_rx = operations(&mut far);
++    grab(&mut far, two, (20, two.y));
++    assert!(drop_row(&far).is_some());
++    release(&mut far, (20, two.y));
++    assert_eq!(far.focused.as_deref(), Some("t1"));
++
++    // Below the list area nothing can land, and the release cancels.
++    let below = far.hit_map.workspace_body.bottom();
++    grab(&mut far, two, (3, two.y + 1));
++    mouse(
++        &mut far,
++        MouseEventKind::Drag(MouseButton::Left),
++        (3, below),
++    );
++    assert!(matches!(
++        far.chrome_drag,
++        Some(ChromeDrag::Workspace { drop: None })
++    ));
++    release(&mut far, (3, below));
++    assert_eq!(far.focused.as_deref(), Some("t1"));
++    tokio::task::yield_now().await;
++    assert!(far_rx.try_recv().is_err(), "no layout write");
++    // Only the click's own focus write reaches the core.
++    drop(app);
++    while let Ok(mut core) = rx.try_recv() {
++        core.read_hello().await;
++    }
++}
++
++/// `acme-shop` with worktrees `wt-a` and `wt-b`, between `docs` and `tools`.
++fn repository() -> App {
++    let member = |address: &str, name: &str, linked: bool| {
++        in_checkout(plain(address, name), "core-fake-1", name, linked)
++    };
++    drag_app(
++        vec![
++            plain("t1", "docs"),
++            member("t2", "wt-a", true),
++            member("t3", "main", false),
++            plain("t4", "tools"),
++            member("t5", "wt-b", true),
++        ],
++        vec![],
++    )
++}
++
++#[tokio::test]
++async fn a_checkout_drags_its_worktrees_along() {
++    let mut app = repository();
++    let mut rx = operations(&mut app);
++    let (main, tools) = (local(&app, "main"), local(&app, "tools"));
++    let end = (3, tools.bottom());
++    grab(&mut app, main, end);
++    release(&mut app, end);
++    let stored = commit(&mut app, &mut rx).await;
++    assert_eq!(
++        stored,
++        json!({"":["space:4:docs","space:5:tools","space:4:main","space:4:wt-a","space:4:wt-b"]})
++    );
++}
++
++#[tokio::test]
++async fn nothing_lands_between_worktrees_and_a_worktree_row_stays() {
++    let mut app = repository();
++    let docs = local(&app, "docs");
++    let (main, wt_a, wt_b) = (
++        local(&app, "main"),
++        local(&app, "wt-a"),
++        local(&app, "wt-b"),
++    );
++    let tools = local(&app, "tools");
++    let lines = [main.y - 1, tools.y - 1];
++    for pointer in [main.y, wt_a.y, wt_b.y] {
++        grab(&mut app, docs, (3, pointer));
++        let row = drop_row(&app).unwrap();
++        assert!(lines.contains(&row), "{pointer}: {row} not in {lines:?}");
++    }
++    grab(&mut app, wt_a, (3, docs.y));
++    assert!(app.chrome_drag.is_none());
++
++    // A worktree whose checkout is not open stands alone and moves alone.
++    let lone = in_checkout(plain("t2", "wt-a"), "core-fake-1", "wt-a", true);
++    let mut app = drag_app(vec![plain("t1", "docs"), lone], vec![]);
++    let (docs, lone) = (local(&app, "docs"), local(&app, "wt-a"));
++    grab(&mut app, lone, (3, docs.y - 1));
++    assert_eq!(drop_row(&app), Some(docs.y - 1));
++}
++
++#[tokio::test]
++async fn a_workspace_moves_among_its_own_machines_rows_only() {
++    let mut terms = vec![plain("t1", "one"), plain("t2", "two")];
++    // The same workspace id on both machines names two workspaces.
++    terms.extend([plain("host-a/t1", "one"), plain("host-a/t2", "two")]);
++    for compact in [false, true] {
++        let mut app = drag_app(terms.clone(), vec![machine("host-a", "connected")]);
++        app.shell.compact_sidebar = compact;
++        draw_to(&mut app, 100, H);
++        let mut rx = operations(&mut app);
++        let host = remote("host-a");
++        let (one, two) = (row(&app, &host, "one"), row(&app, &host, "two"));
++        let foreign = local(&app, "two");
++        grab(&mut app, two, (3, foreign.y));
++        assert!(app.chrome_drag.is_none(), "compact {compact}");
++
++        mouse(
++            &mut app,
++            MouseEventKind::Drag(MouseButton::Left),
++            (3, one.y - 1),
++        );
++        assert_eq!(drop_row(&app), Some(one.y - 1));
++        let screen = draw_to(&mut app, 100, H);
++        assert!(screen_lines(&screen)[usize::from(one.y - 1)].starts_with(&"─".repeat(25)));
++        let tint = app.shell.palette.surface1;
++        assert_eq!(screen.buffer()[(4, two.y)].bg, tint);
++        assert_ne!(screen.buffer()[(4, foreign.y)].bg, tint);
++
++        release(&mut app, (3, one.y - 1));
++        let stored = commit(&mut app, &mut rx).await;
++        assert_eq!(stored, json!({"host-a":["space:3:two","space:3:one"]}));
++
++        // The end of the local list stops above the next machine's heading.
++        let (one, two) = (local(&app, "one"), local(&app, "two"));
++        grab(&mut app, one, (3, two.bottom() - 1));
++        assert_eq!(drop_row(&app), Some(two.bottom() - 1));
++    }
++}
++
++#[tokio::test]
++async fn one_line_rows_reach_both_ends_of_a_full_compact_list() {
++    let names: Vec<_> = (1..=30)
++        .map(|n| (format!("t{n}"), format!("s{n}")))
++        .collect();
++    let terms = names.iter().map(|(t, s)| plain(t, s)).collect();
++    let mut app = drag_app(terms, vec![]);
++    app.shell.compact_sidebar = true;
++    draw_to(&mut app, 100, H);
++    let (first, second) = (local(&app, "s1"), local(&app, "s2"));
++    grab(&mut app, second, (3, first.y - 1));
++    assert_eq!(drop_row(&app), Some(first.y - 1));
++    let heading = usize::from(first.y - 1);
++    assert!(sidebar(&mut app)[heading].starts_with(&"─".repeat(24)));
++
++    app.shell_state.workspace_scroll = usize::MAX;
++    draw_to(&mut app, 100, H);
++    let last = local(&app, "s30");
++    assert_eq!(last.bottom(), app.hit_map.workspace_body.bottom());
++    let dragged = local(&app, "s28");
++    grab(&mut app, dragged, (3, last.y));
++    let Some(ChromeDrag::Workspace { drop: Some(drop) }) = &app.chrome_drag else {
++        panic!("no landing at the last row")
++    };
++    assert_eq!((drop.index, drop.row), (30, last.y));
++}
++
++#[tokio::test]
++async fn the_end_is_under_a_workspaces_tab_rows_and_a_folded_rail_never_drags() {
++    let mut app = drag_app(
++        vec![
++            plain("t1", "docs"),
++            tabbed("t2", "shop", "api", Some("working")),
++            tabbed("t3", "shop", "web", Some("idle")),
++        ],
++        vec![],
++    );
++    app.shell.workspace_tab_rows = true;
++    draw_to(&mut app, 100, H);
++    let (shop, docs) = (local(&app, "shop"), local(&app, "docs"));
++    let children = app.hit_map.extra.workspace_children.iter();
++    let under = children
++        .filter(|(_, endpoint, _)| endpoint.is_local())
++        .map(|(rect, _, _)| rect.bottom())
++        .max()
++        .unwrap();
++    assert!(under > shop.bottom());
++    grab(&mut app, docs, (3, under - 1));
++    assert_eq!(drop_row(&app), Some(under));
++
++    let mut app = three();
++    app.shell_state.sidebar_collapsed = true;
++    draw_to(&mut app, 100, H);
++    let (one, three) = (local(&app, "one"), local(&app, "three"));
++    mouse(
++        &mut app,
++        MouseEventKind::Down(MouseButton::Left),
++        (0, three.y),
++    );
++    mouse(
++        &mut app,
++        MouseEventKind::Drag(MouseButton::Left),
++        (0, one.y),
++    );
++    assert!(app.workspace_press.is_some() && app.chrome_drag.is_none());
++}
++
++#[tokio::test]
++async fn a_pressed_row_keeps_the_pointer_over_an_unfocused_pane() {
++    let terms = vec![plain("t1", "one"), plain("t2", "one"), plain("t3", "two")];
++    let mut app = drag_app(terms, vec![]);
++    let mut rx = operations(&mut app);
++    let (one, two) = (local(&app, "one"), local(&app, "two"));
++    let pane = app.hit_map.panes.iter().find(|p| p.pane_id == "t2");
++    let pane = pane.unwrap().inner_rect;
++    let over_pane = (pane.x + 1, two.bottom().max(pane.y));
++    assert!(pane.contains(over_pane.into()));
++    // The drag keeps the pointer over the pane, where nothing can land.
++    let under = (3, two.bottom());
++    grab(&mut app, one, under);
++    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), over_pane);
++    assert_eq!(drop_row(&app), None);
++    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), under);
++    assert_eq!(drop_row(&app), Some(two.bottom()));
++    release(&mut app, under);
++    let stored = commit(&mut app, &mut rx).await;
++    assert_eq!(stored, json!({"":["space:3:two","space:3:one"]}));
++}
++
++#[tokio::test]
++async fn a_release_beside_the_sidebar_moves_nothing() {
++    let (mut app, mut rx, one, three) = watched();
++    let beside = (app.hit_map.workspace_body.right(), one.y - 1);
++    grab(&mut app, three, (3, one.y - 1));
++    release(&mut app, beside);
++    assert!(app.chrome_drag.is_none() && app.workspace_press.is_none());
++    tokio::task::yield_now().await;
++    assert!(rx.try_recv().is_err(), "no layout write");
++}
++
++/// What the loop does after a turn that changed what is on screen.
++fn turn(app: &mut App) {
++    app.housekeeping(WakeKind::Input, None, false, false);
++}
++
++/// The drag is over: no line, and neither a release nor a later press's
++/// release reorders.
++async fn assert_dropped(app: &mut App, rx: &mut mpsc::Receiver<crate::testcore::FakeCore>) {
++    assert!(app.chrome_drag.is_none() && app.workspace_press.is_none());
++    let one = local(app, "one");
++    release(app, (3, one.y - 1));
++    tokio::task::yield_now().await;
++    assert!(rx.try_recv().is_err(), "no layout write");
++}
++
++#[tokio::test]
++async fn an_overlay_opened_during_a_drag_ends_it() {
++    let overlays: [Overlay; 3] = [
++        (popup, |app| app.popup = None),
++        (file_preview, |app| app.file_preview = None),
++        (
++            |app| app.on_action(A::RenameTab, 100),
++            |app| app.dialog = None,
++        ),
++    ];
++    for (open, close) in overlays {
++        let (mut app, mut rx, one, three) = watched();
++        grab(&mut app, three, (3, one.y - 1));
++        assert!(drop_row(&app).is_some());
++        turn(&mut app);
++        assert!(drop_row(&app).is_some(), "a turn alone ends nothing");
++        open(&mut app);
++        turn(&mut app);
++        close(&mut app);
++        turn(&mut app);
++        assert_dropped(&mut app, &mut rx).await;
++    }
++}
++
++#[tokio::test]
++async fn a_new_left_press_ends_a_drag_whose_release_was_lost() {
++    let (mut app, mut rx, one, three) = watched();
++    grab(&mut app, three, (3, one.y - 1));
++    let pane = app.hit_map.panes[0].inner_rect;
++    mouse(
++        &mut app,
++        MouseEventKind::Down(MouseButton::Left),
++        (pane.x + 1, pane.y + 1),
++    );
++    assert_dropped(&mut app, &mut rx).await;
++}
++
++#[tokio::test]
++async fn a_core_replacement_ends_the_drag() {
++    let mut app = three();
++    let (one, three) = (local(&app, "one"), local(&app, "three"));
++    grab(&mut app, three, (3, one.y));
++    assert!(drop_row(&app).is_some());
++    core_id(&mut app, "replacement");
++    app.reconcile_published_view();
++    assert!(app.chrome_drag.is_none() && app.workspace_press.is_none());
++}
+diff --git a/crates/hc-tui/src/app/mouse.rs b/crates/hc-tui/src/app/mouse.rs
+index cc93bb7..976bb47 100644
+--- a/crates/hc-tui/src/app/mouse.rs
++++ b/crates/hc-tui/src/app/mouse.rs
+@@ -42,6 +42,11 @@ pub(crate) enum ChromeDrag {
+     },
+     SidebarWidth,
+     SidebarSection,
++    /// The pressed workspace (`App::workspace_press`) is being moved;
++    /// `None` while the pointer is where it cannot land.
++    Workspace {
++        drop: Option<super::workspace_drag::WorkspaceDrop>,
++    },
+     WorkspaceScrollbar {
+         grab_row_offset: u16,
+     },
+@@ -76,9 +81,9 @@ pub(crate) struct TabPress {
+ 
+ /// Double-click window for the sidebar-divider reset.
+ const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(350);
+-/// Press must move this far to become a workspace/tab drag (drag
+-/// reorder is deferred; the threshold still gates the release-click).
+-pub(crate) const DRAG_THRESHOLD: u16 = 2;
++/// A workspace row released this close to its press is still a click,
++/// unless the release moved the workspace.
++pub(crate) const CLICK_SLOP: u16 = 2;
+ 
+ #[path = "mouse_drag.rs"]
+ mod drag;
+@@ -94,6 +99,7 @@ impl App {
+     }
+ 
+     pub(crate) fn on_mouse(&mut self, mouse: MouseInput) -> MouseOutcome {
++        self.end_presses_at_left_press(mouse.kind);
+         if self.file_preview.is_some() {
+             let changed = mouse.kind != MouseEventKind::Moved;
+             if changed {
+@@ -212,16 +218,7 @@ impl App {
+             self.sched.mark_dirty(std::time::Instant::now());
+             return MouseOutcome::Changed;
+         }
+-        if self.tab_press.is_some()
+-            && matches!(
+-                mouse.kind,
+-                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+-            )
+-        {
+-            match mouse.kind {
+-                MouseEventKind::Drag(_) => self.mouse_drag((mouse.col, mouse.row)),
+-                _ => self.mouse_release((mouse.col, mouse.row)),
+-            }
++        if self.pressed_row_mouse(mouse) {
+             self.sched.mark_dirty(Instant::now());
+             return MouseOutcome::Changed;
+         }
+diff --git a/crates/hc-tui/src/app/mouse_drag.rs b/crates/hc-tui/src/app/mouse_drag.rs
+index 6591e85..a8233c8 100644
+--- a/crates/hc-tui/src/app/mouse_drag.rs
++++ b/crates/hc-tui/src/app/mouse_drag.rs
+@@ -2,7 +2,49 @@
+ use super::*;
+ 
+ impl App {
+-    /// `LeftDrag`: continue the grab; one cell promotes a tab press.
++    /// Ends every press and drag on the chrome: nothing more moves, drops or
++    /// clicks.
++    pub(in crate::app) fn end_presses(&mut self) {
++        self.chrome_drag = None;
++        self.workspace_press = None;
++        self.tab_press = None;
++        self.tab_drag_index = None;
++        self.tab_dragged = false;
++    }
++
++    /// A new left press says the last one is over, whoever took its release.
++    pub(in crate::app) fn end_presses_at_left_press(&mut self, kind: MouseEventKind) {
++        if kind == MouseEventKind::Down(MouseButton::Left) {
++            self.end_presses();
++        }
++    }
++
++    /// An overlay takes the pointer, the release of an earlier press included,
++    /// so one that opens ends that press. Runs after every turn of the loop.
++    pub(in crate::app) fn end_presses_under_new_overlay(&mut self) {
++        let open = self.open_overlays();
++        if open & !self.overlays_seen != 0 {
++            self.end_presses();
++        }
++        self.overlays_seen = open;
++    }
++
++    /// A pressed workspace or tab row owns the pointer until its release,
++    /// also over a pane. Whether `mouse` was such a drag or release.
++    pub(in crate::app) fn pressed_row_mouse(&mut self, mouse: MouseInput) -> bool {
++        if self.workspace_press.is_none() && self.tab_press.is_none() {
++            return false;
++        }
++        let point = (mouse.col, mouse.row);
++        match mouse.kind {
++            MouseEventKind::Drag(MouseButton::Left) => self.mouse_drag(point),
++            MouseEventKind::Up(MouseButton::Left) => self.mouse_release(point),
++            _ => return false,
++        }
++        true
++    }
++
++    /// `LeftDrag`: continue the grab; one cell promotes a workspace or tab press.
+     pub(in crate::app) fn mouse_drag(&mut self, point: (u16, u16)) {
+         if let Some(press) = &self.tab_press
+             && (self.tab_dragged
+@@ -16,6 +58,7 @@ impl App {
+             Some(ChromeDrag::PaneSplit { .. }) => self.drag_split(point, false),
+             Some(ChromeDrag::SidebarWidth) => self.set_sidebar_width_from_column(point.0),
+             Some(ChromeDrag::SidebarSection) => self.set_sidebar_section_from_row(point.1),
++            Some(ChromeDrag::Workspace { .. }) | None => self.drag_workspace(point),
+             Some(ChromeDrag::WorkspaceScrollbar { grab_row_offset }) => {
+                 if let Some(metrics) = self.hit_map.workspace_scroll_metrics {
+                     let offset = scroll::scrollbar_offset_from_drag_row(
+@@ -70,7 +113,6 @@ impl App {
+                     }
+                 }
+             }
+-            None => {}
+         }
+     }
+ 
+@@ -88,11 +130,13 @@ impl App {
+         ) {
+             self.persist_chrome_preferences();
+         }
+-        self.chrome_drag = None;
++        let drag = self.chrome_drag.take();
+         if let Some(press) = self.workspace_press.take() {
+-            let moved = point.0.abs_diff(press.start_column) > DRAG_THRESHOLD
+-                || point.1.abs_diff(press.start_row) > DRAG_THRESHOLD;
+-            if !moved {
++            let moved = matches!(drag, Some(ChromeDrag::Workspace { .. }))
++                && self.drop_workspace(&press, point);
++            let click = point.0.abs_diff(press.start_column) <= CLICK_SLOP
++                && point.1.abs_diff(press.start_row) <= CLICK_SLOP;
++            if click && !moved {
+                 self.focus_workspace(&press.endpoint_id, &press.workspace_id);
+             }
+         }
+diff --git a/crates/hc-tui/src/app/mouse_press.rs b/crates/hc-tui/src/app/mouse_press.rs
+index a8e3ad5..f4e002a 100644
+--- a/crates/hc-tui/src/app/mouse_press.rs
++++ b/crates/hc-tui/src/app/mouse_press.rs
+@@ -11,11 +11,6 @@ impl App {
+     ) {
+         let point = (mouse.col, mouse.row);
+         let hits = self.hit_map.clone();
+-        self.chrome_drag = None;
+-        self.workspace_press = None;
+-        self.tab_press = None;
+-        self.tab_drag_index = None;
+-        self.tab_dragged = false;
+         // Mobile: the header's switch chip opens the Navigate switcher.
+         if self.mobile() && contains(hits.mobile_switch, point) {
+             self.enter_workspace_picker();
+diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
+index ac93f25..e5340dd 100644
+--- a/crates/hc-tui/src/app/reload.rs
++++ b/crates/hc-tui/src/app/reload.rs
+@@ -121,11 +121,7 @@ impl App {
+         }
+         self.prefix.reset();
+         self.release_pane_mouse();
+-        self.chrome_drag = None;
+-        self.tab_press = None;
+-        self.workspace_press = None;
+-        self.tab_dragged = false;
+-        self.tab_drag_index = None;
++        self.end_presses();
+         self.shell_state.reveal_focused_tab = true;
+         self.shell_state.reveal_focused_workspace = true;
+         self.last_window_title = None;
+diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
+index 16f66b7..8f884df 100644
+--- a/crates/hc-tui/src/app/wake.rs
++++ b/crates/hc-tui/src/app/wake.rs
+@@ -181,18 +181,28 @@ impl App {
+             && self.pane_mouse_gesture.is_none()
+             && self.chrome_drag.is_none()
+             && self.active_selection_pane().is_none()
+-            && self.popup.is_none()
+-            && self.peek.is_none()
+-            && self.dialog.is_none()
+-            && self.worktree.is_none()
+-            && self.global_menu.is_none()
+-            && self.machines.is_none()
+-            && self.menu.is_none()
+-            && !self.help
+-            && self.file_preview.is_none()
+-            && self.navigator.is_none()
+-            && self.update_modal.is_none()
+-            && self.settings.is_none()
++            && self.open_overlays() == 0
++    }
++
++    /// The overlays that are up, one bit each.
++    pub(super) fn open_overlays(&self) -> u16 {
++        let open = [
++            self.popup.is_some(),
++            self.peek.is_some(),
++            self.dialog.is_some(),
++            self.worktree.is_some(),
++            self.global_menu.is_some(),
++            self.machines.is_some(),
++            self.menu.is_some(),
++            self.help,
++            self.file_preview.is_some(),
++            self.navigator.is_some(),
++            self.update_modal.is_some(),
++            self.settings.is_some(),
++        ];
++        open.iter()
++            .rev()
++            .fold(0, |bits, &up| bits << 1 | u16::from(up))
+     }
+ 
+     /// Dispatches `first` and, when it is a stable-pane mouse move/wheel,
+@@ -378,6 +388,7 @@ impl App {
+             self.drain_bells();
+             dirty |= self.drain_clipboard_writes();
+         }
++        self.end_presses_under_new_overlay();
+         if kind.shares() {
+             self.share_seen();
+         }
+diff --git a/crates/hc-tui/src/app/workspace_drag.rs b/crates/hc-tui/src/app/workspace_drag.rs
+new file mode 100644
+index 0000000..bdb5cb9
+--- /dev/null
++++ b/crates/hc-tui/src/app/workspace_drag.rs
+@@ -0,0 +1,175 @@
++// Derived from herdr src/client/shell/mouse.rs (Apache-2.0).
++//! Reordering workspaces by dragging their rows in the expanded sidebar.
++use super::App;
++use super::mouse::{ChromeDrag, WorkspacePress};
++use crate::chrome::sidebar_render::{workspace_blocks, workspace_entries};
++use crate::chrome::snapshot::ClientEndpointId;
++use crate::chrome::workspace::WorkspaceEntry;
++use crate::operations::{Action, SpaceMove};
++use ratatui::layout::Rect;
++use std::collections::HashSet;
++
++/// Where a dragged workspace lands: in front of block `index` of
++/// `workspace_blocks`, or at the end when there is no such block. `row` is
++/// the line that shows it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct WorkspaceDrop {
++    pub index: usize,
++    pub row: u16,
++}
++
++impl App {
++    /// Follow the pointer. The first cell of movement over a place the pressed
++    /// workspace can go to turns the press into a drag.
++    pub(super) fn drag_workspace(&mut self, point: (u16, u16)) {
++        let Some(press) = &self.workspace_press else {
++            return;
++        };
++        let dragging = matches!(self.chrome_drag, Some(ChromeDrag::Workspace { .. }));
++        if !dragging && point == (press.start_column, press.start_row) {
++            return;
++        }
++        let drop = self.workspace_drop_at(press, point);
++        if dragging || drop.is_some() {
++            self.chrome_drag = Some(ChromeDrag::Workspace { drop });
++        }
++    }
++
++    /// Finish a drag at `point`; whether that asked for a new order.
++    pub(super) fn drop_workspace(&mut self, press: &WorkspacePress, point: (u16, u16)) -> bool {
++        let Some(drop) = self.workspace_drop_at(press, point) else {
++            return false;
++        };
++        let Some(snapshot) = self.endpoint_snapshot(&press.endpoint_id) else {
++            return false;
++        };
++        let blocks = workspace_blocks(snapshot);
++        let Some(from) = blocks
++            .iter()
++            .position(|block| block.contains(&press.workspace_id))
++        else {
++            return false;
++        };
++        if drop.index == from || drop.index == from + 1 {
++            return false;
++        }
++        let action = Action::MoveSpaces(SpaceMove {
++            machine: self.workspace_machine_in(Some(&press.endpoint_id), &press.workspace_id),
++            moved: blocks[from].clone(),
++            before: blocks.get(drop.index).cloned().unwrap_or_default(),
++            known: snapshot
++                .workspaces
++                .iter()
++                .map(|workspace| workspace.workspace_id.clone())
++                .collect(),
++        });
++        self.submit_action(action);
++        true
++    }
++
++    /// The slot nearest to the pointer's row, in the section of the pressed
++    /// workspace's own machine. `None` over another machine and outside the
++    /// list, beside the sidebar, and for a worktree row, which only moves with
++    /// its checkout.
++    fn workspace_drop_at(
++        &self,
++        press: &WorkspacePress,
++        (column, pointer): (u16, u16),
++    ) -> Option<WorkspaceDrop> {
++        let body = self.hit_map.workspace_body;
++        if self.shell_state.sidebar_collapsed
++            || body.is_empty()
++            || !(body.x..body.right()).contains(&column)
++            || pointer.saturating_add(1) < body.y
++            || pointer >= body.bottom()
++            || self
++                .sidebar_rows()
++                .filter(|(_, endpoint)| *endpoint != &press.endpoint_id)
++                .any(|(rect, _)| (rect.y..rect.bottom()).contains(&pointer))
++        {
++            return None;
++        }
++        let snapshot = self.endpoint_snapshot(&press.endpoint_id)?;
++        let unfolded = HashSet::new();
++        let folded = match &press.endpoint_id {
++            ClientEndpointId::Local => Some(&self.shell_state.collapsed_groups),
++            remote => self.shell_state.remote_collapsed_groups.get(remote),
++        };
++        let entries = workspace_entries(snapshot, folded.unwrap_or(&unfolded));
++        let id = |entry: &WorkspaceEntry| &snapshot.workspaces[entry.index].workspace_id;
++        if !entries
++            .iter()
++            .any(|entry| id(entry) == &press.workspace_id && !entry.indented)
++        {
++            return None;
++        }
++
++        let blocks = workspace_blocks(snapshot);
++        let own = self
++            .hit_map
++            .workspaces
++            .iter()
++            .filter(|hit| hit.endpoint_id == press.endpoint_id);
++        let in_front = own.clone().filter_map(|hit| {
++            let index = blocks
++                .iter()
++                .position(|block| block.first() == Some(&hit.workspace_id))?;
++            let row = hit.rect.y.saturating_sub(1);
++            Some((row, WorkspaceDrop { index, row }))
++        });
++        // The list may be cut inside a repository; nothing lands there.
++        let last = own.clone().next_back()?;
++        let behind = blocks
++            .iter()
++            .position(|block| block.contains(&last.workspace_id))
++            .filter(|index| {
++                let mut shown = entries.iter().map(id);
++                shown.rfind(|id| blocks[*index].contains(id)) == Some(&last.workspace_id)
++            })
++            .and_then(|index| self.slot_under(&press.endpoint_id, index + 1));
++        in_front
++            .chain(behind)
++            .min_by_key(|(row, _)| row.abs_diff(pointer))
++            .map(|(_, drop)| drop)
++    }
++
++    /// The slot under the last visible row of `endpoint`, with the row its
++    /// distance to the pointer is measured from: where the slot in front of a
++    /// next workspace would be. It is drawn in the blank line below if there
++    /// is one before the next machine or the end of the list area.
++    fn slot_under(
++        &self,
++        endpoint: &ClientEndpointId,
++        index: usize,
++    ) -> Option<(u16, WorkspaceDrop)> {
++        let bottom = self
++            .sidebar_rows()
++            .filter(|(_, id)| *id == endpoint)
++            .map(|(rect, _)| rect.bottom())
++            .max()?;
++        let limit = self
++            .sidebar_rows()
++            .map(|(rect, _)| rect.y)
++            .filter(|y| *y >= bottom)
++            .fold(self.hit_map.workspace_body.bottom(), u16::min);
++        let gap = if self.shell.compact_sidebar {
++            0
++        } else {
++            self.shell.spaces.row_gap
++        };
++        let next = bottom.saturating_add(gap).saturating_sub(1);
++        let row = next.max(bottom).min(limit.saturating_sub(1));
++        Some((next, WorkspaceDrop { index, row }))
++    }
++
++    /// Every row of the workspace list with the machine it belongs to.
++    fn sidebar_rows(&self) -> impl Iterator<Item = (Rect, &ClientEndpointId)> {
++        let hits = &self.hit_map;
++        let machines = hits.machines.iter().map(|hit| (hit.rect, &hit.endpoint_id));
++        let workspaces = hits.workspaces.iter();
++        let children = hits.extra.workspace_children.iter();
++        machines
++            .chain(workspaces.map(|hit| (hit.rect, &hit.endpoint_id)))
++            .chain(children.map(|(rect, endpoint, _)| (*rect, endpoint)))
++    }
++}
+diff --git a/crates/hc-tui/src/chrome/endpoint_sidebar_expanded.rs b/crates/hc-tui/src/chrome/endpoint_sidebar_expanded.rs
+index 9049c07..d6afa7b 100644
+--- a/crates/hc-tui/src/chrome/endpoint_sidebar_expanded.rs
++++ b/crates/hc-tui/src/chrome/endpoint_sidebar_expanded.rs
+@@ -14,8 +14,8 @@ use super::render::{
+     put_version_badge,
+ };
+ use super::sidebar_render::{
+-    displayed_workspace_status, render_parent_group_toggle, render_workspace_rows,
+-    workspace_entries, workspace_rows,
++    displayed_workspace_status, render_parent_group_toggle, render_workspace_drop_indicator,
++    render_workspace_rows, workspace_entries, workspace_rows,
+ };
+ use super::sidebar_tab_rows::{ChildArea, child_takes_focus, draw_children, entry_height};
+ use super::snapshot::{ClientEndpointStatus, ClientShellSnapshot};
+@@ -283,7 +283,8 @@ pub(crate) fn render_expanded(
+                     (current, !child_takes_focus(&children)),
+                     selected,
+                     navigating,
+-                    false,
++                    state.dragged_workspace
++                        == Some((&endpoint.endpoint_id, &workspace.workspace_id)),
+                     palette,
+                 );
+                 if endpoint.status != ClientEndpointStatus::Online {
+@@ -335,6 +336,7 @@ pub(crate) fn render_expanded(
+         hits.workspace_scrollbar = track;
+         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+     }
++    render_workspace_drop_indicator(buffer, body, state.workspace_drop_indicator_row, palette);
+ 
+     super::endpoint_sidebar_footer::render_machines_footer(
+         buffer,
+diff --git a/crates/hc-tui/src/chrome/render.rs b/crates/hc-tui/src/chrome/render.rs
+index f04c2a2..353daf1 100644
+--- a/crates/hc-tui/src/chrome/render.rs
++++ b/crates/hc-tui/src/chrome/render.rs
+@@ -152,7 +152,8 @@ pub(crate) struct ShellRenderState<'a> {
+     pub tab_drag_insert_index: Option<usize>,
+     pub selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
+     pub reveal_navigation_workspace: &'a mut bool,
+-    pub dragged_workspace_id: Option<&'a str>,
++    /// Workspace ids are only unique within their endpoint.
++    pub dragged_workspace: Option<(&'a ClientEndpointId, &'a str)>,
+     pub workspace_drop_indicator_row: Option<u16>,
+     /// The badge's update hint: a newer release's ` ↑v…` or a
+     /// verified install's ` ↻v…` while it awaits its restart.
+diff --git a/crates/hc-tui/src/chrome/sidebar_compact_expanded.rs b/crates/hc-tui/src/chrome/sidebar_compact_expanded.rs
+index 55fc748..c8df3b7 100644
+--- a/crates/hc-tui/src/chrome/sidebar_compact_expanded.rs
++++ b/crates/hc-tui/src/chrome/sidebar_compact_expanded.rs
+@@ -12,7 +12,9 @@ use super::sidebar_compact_chrome::{
+     render_compact_top_search_bar,
+ };
+ use super::sidebar_compact_workspace_row::{CompactWorkspaceFlags, render_compact_workspace_row};
+-use super::sidebar_render::{displayed_workspace_status, workspace_entries};
++use super::sidebar_render::{
++    displayed_workspace_status, render_workspace_drop_indicator, workspace_entries,
++};
+ use super::snapshot::{ClientEndpointStatus, ClientShellSnapshot};
+ use super::workspace::WorkspaceEntry;
+ 
+@@ -197,7 +199,8 @@ pub(super) fn render_compact_expanded_sidebar(
+                         focused: endpoint_active && workspace.focused,
+                         selected,
+                         navigating: state.selected_workspace_id.is_some(),
+-                        dragged: false,
++                        dragged: state.dragged_workspace
++                            == Some((&endpoint.endpoint_id, &workspace.workspace_id)),
+                         stale: endpoint.status != ClientEndpointStatus::Online,
+                     },
+                     config.status_indicators,
+@@ -221,6 +224,7 @@ pub(super) fn render_compact_expanded_sidebar(
+         hits.workspace_scrollbar = track;
+         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+     }
++    render_workspace_drop_indicator(buffer, body, state.workspace_drop_indicator_row, palette);
+ 
+     render_compact_footer(buffer, geom.footer, state, config, hits);
+     super::endpoint_agents::render_expanded_with_compact(
+diff --git a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
+index d1204d1..085921a 100644
+--- a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
++++ b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
+@@ -14,7 +14,9 @@ use super::sidebar_compact_chrome::{
+     render_compact_spaces_heading, render_compact_top_search_bar, render_panel_row_chrome,
+ };
+ use super::sidebar_compact_workspace_row::{CompactWorkspaceFlags, render_compact_workspace_row};
+-use super::sidebar_render::{displayed_workspace_status, workspace_entries};
++use super::sidebar_render::{
++    displayed_workspace_status, render_workspace_drop_indicator, workspace_entries,
++};
+ use super::snapshot::{ClientEndpointId, ClientShellSnapshot};
+ 
+ /// Render the single-endpoint expanded sidebar in Phase 3 compact layout.
+@@ -98,7 +100,8 @@ pub(super) fn render_compact_sidebar(
+         let selected = state.selected_workspace_id.is_some_and(|target| {
+             target.matches(state.active_endpoint_id, &workspace.workspace_id)
+         });
+-        let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
++        let dragged =
++            state.dragged_workspace == Some((&ClientEndpointId::Local, &workspace.workspace_id));
+         let group_toggle = render_compact_workspace_row(
+             buffer,
+             rect,
+@@ -134,19 +137,7 @@ pub(super) fn render_compact_sidebar(
+         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+     }
+ 
+-    if let Some(row) = state
+-        .workspace_drop_indicator_row
+-        .filter(|row| *row >= body.y && *row < body.bottom())
+-    {
+-        super::render::put_text(
+-            buffer,
+-            body.x,
+-            row,
+-            body.width,
+-            &"─".repeat(body.width as usize),
+-            ratatui::style::Style::default().fg(palette.accent),
+-        );
+-    }
++    render_workspace_drop_indicator(buffer, body, state.workspace_drop_indicator_row, palette);
+ 
+     render_compact_footer(buffer, geom.footer, state, config, hits);
+     render_compact_agent_panel(
+diff --git a/crates/hc-tui/src/chrome/sidebar_rail_spaces.rs b/crates/hc-tui/src/chrome/sidebar_rail_spaces.rs
+index 3c98db7..ff09591 100644
+--- a/crates/hc-tui/src/chrome/sidebar_rail_spaces.rs
++++ b/crates/hc-tui/src/chrome/sidebar_rail_spaces.rs
+@@ -103,7 +103,7 @@ fn resolve_rail_workspace<'a>(
+             .selected_workspace_id
+             .is_some_and(|target| target.matches(&endpoint.endpoint_id, &workspace.workspace_id));
+         let dragged =
+-            endpoint_active && state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
++            state.dragged_workspace == Some((&endpoint.endpoint_id, &workspace.workspace_id));
+         return Some(ResolvedRailWorkspace {
+             endpoint_id: endpoint.endpoint_id.clone(),
+             workspace,
+@@ -122,7 +122,8 @@ fn resolve_rail_workspace<'a>(
+     let selected = state
+         .selected_workspace_id
+         .is_some_and(|target| target.matches(state.active_endpoint_id, &workspace.workspace_id));
+-    let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
++    let dragged =
++        state.dragged_workspace == Some((&ClientEndpointId::Local, &workspace.workspace_id));
+     Some(ResolvedRailWorkspace {
+         endpoint_id: ClientEndpointId::Local,
+         workspace,
+diff --git a/crates/hc-tui/src/chrome/sidebar_rail_tests.rs b/crates/hc-tui/src/chrome/sidebar_rail_tests.rs
+index 5374124..3927ab9 100644
+--- a/crates/hc-tui/src/chrome/sidebar_rail_tests.rs
++++ b/crates/hc-tui/src/chrome/sidebar_rail_tests.rs
+@@ -189,7 +189,7 @@ pub(super) fn with_render_state<R>(
+         tab_drag_insert_index: None,
+         selected_workspace_id: None,
+         reveal_navigation_workspace: &mut rn,
+-        dragged_workspace_id: None,
++        dragged_workspace: None,
+         workspace_drop_indicator_row: None,
+         update_badge,
+         compact: CompactRenderContext::default(),
+diff --git a/crates/hc-tui/src/chrome/sidebar_render.rs b/crates/hc-tui/src/chrome/sidebar_render.rs
+index 8bd1b5f..c6b90fb 100644
+--- a/crates/hc-tui/src/chrome/sidebar_render.rs
++++ b/crates/hc-tui/src/chrome/sidebar_render.rs
+@@ -164,7 +164,8 @@ pub(crate) fn render_sidebar(
+         let selected = state.selected_workspace_id.is_some_and(|target| {
+             target.matches(state.active_endpoint_id, &workspace.workspace_id)
+         });
+-        let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
++        let dragged =
++            state.dragged_workspace == Some((&ClientEndpointId::Local, &workspace.workspace_id));
+         // A focused child row (`workspace_tab_rows`) takes the focus fill.
+         let focus_fill = !child_takes_focus(&children);
+         if selected {
+@@ -229,19 +230,7 @@ pub(crate) fn render_sidebar(
+         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+     }
+ 
+-    if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
+-        *row >= workspace_area.y.saturating_add(1)
+-            && *row < workspace_area.bottom().saturating_sub(1)
+-    }) {
+-        put_text(
+-            buffer,
+-            body.x,
+-            row,
+-            body.width,
+-            &"─".repeat(body.width as usize),
+-            Style::default().fg(palette.accent),
+-        );
+-    }
++    render_workspace_drop_indicator(buffer, body, state.workspace_drop_indicator_row, palette);
+ 
+     let footer_y = workspace_area.bottom().saturating_sub(1);
+     if config.mouse_capture {
+diff --git a/crates/hc-tui/src/chrome/sidebar_rows.rs b/crates/hc-tui/src/chrome/sidebar_rows.rs
+index deb60d9..3067216 100644
+--- a/crates/hc-tui/src/chrome/sidebar_rows.rs
++++ b/crates/hc-tui/src/chrome/sidebar_rows.rs
+@@ -99,6 +99,48 @@ pub(crate) fn workspace_entries(
+     entries
+ }
+ 
++/// The units a workspace drag moves and drops between, by workspace id: a
++/// workspace on its own, or a repository's checkout and its linked worktrees.
++pub(crate) fn workspace_blocks(snapshot: &ClientShellSnapshot) -> Vec<Vec<String>> {
++    let mut blocks = Vec::<Vec<String>>::new();
++    let mut open_group = None;
++    for entry in workspace_entries(snapshot, &HashSet::new()) {
++        let group = parent_group_key(snapshot, entry.index);
++        let joins = entry.indented || (group.is_some() && group == open_group);
++        let id = snapshot.workspaces[entry.index].workspace_id.clone();
++        match blocks.last_mut().filter(|_| joins) {
++            Some(block) => block.push(id),
++            None => {
++                blocks.push(vec![id]);
++                open_group = group;
++            }
++        }
++    }
++    blocks
++}
++
++/// The line a dragged workspace would land on. The slot above the first entry
++/// is the row over the list.
++pub(crate) fn render_workspace_drop_indicator(
++    buffer: &mut Buffer,
++    body: Rect,
++    row: Option<u16>,
++    palette: &Palette,
++) {
++    let Some(row) = row.filter(|row| row.saturating_add(1) >= body.y && *row < body.bottom())
++    else {
++        return;
++    };
++    put_text(
++        buffer,
++        body.x,
++        row,
++        body.width,
++        &"─".repeat(body.width as usize),
++        Style::default().fg(palette.accent),
++    );
++}
++
+ pub(crate) fn parent_group_key(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {
+     let workspace = snapshot.workspaces.get(index)?;
+     let worktree = workspace.worktree.as_ref()?;
+diff --git a/crates/hc-tui/src/operations/edit.rs b/crates/hc-tui/src/operations/edit.rs
+index f2b011c..43e4ff8 100644
+--- a/crates/hc-tui/src/operations/edit.rs
++++ b/crates/hc-tui/src/operations/edit.rs
+@@ -346,6 +346,7 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
+                 .unwrap_or(active);
+             document.active.entry(new.clone()).or_insert(mapped);
+         }
++        super::space_order::migrate(document, old, new);
+     }
+ }
+ 
+@@ -396,8 +397,14 @@ pub fn tab_key(machine: Option<&str>, tab: &str) -> String {
+ }
+ 
+ pub(crate) fn local_key(key: &str) -> Option<&str> {
++    split_key(key).map(|(_, id)| id)
++}
++
++/// The machine (empty for the local one) and the id a layout key names.
++pub(super) fn split_key(key: &str) -> Option<(&str, &str)> {
+     let (length, tail) = key.split_once(':')?;
+-    tail.get(length.parse::<usize>().ok()?..)?.strip_prefix('/')
++    let (machine, id) = tail.split_at_checked(length.parse().ok()?)?;
++    Some((machine, id.strip_prefix('/')?))
+ }
+ 
+ fn tab_key_from_space(space: &str, local_tab: &str) -> String {
+diff --git a/crates/hc-tui/src/operations/mod.rs b/crates/hc-tui/src/operations/mod.rs
+index 4d99e42..7f0dc8b 100644
+--- a/crates/hc-tui/src/operations/mod.rs
++++ b/crates/hc-tui/src/operations/mod.rs
+@@ -10,6 +10,7 @@ mod prune;
+ mod rebase;
+ mod rpc;
+ mod rpc_actions;
++mod space_order;
+ mod worktree;
+ mod worktree_submodules;
+ 
+@@ -18,6 +19,7 @@ pub(crate) use backoff::Backoff;
+ pub(crate) use edit::local_key;
+ pub use edit::{Change, Edit, LocalLayoutEffect, tab_key};
+ use hc_proto::{terminal::RunParams, watch::OpenRpc};
++pub use space_order::SpaceMove;
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::sync::{Arc, OnceLock};
+ use tokio::{sync::mpsc, task::JoinHandle};
+@@ -135,6 +137,8 @@ pub enum Action {
+         key: String,
+         proposal: crate::structure::Adoption,
+     },
++    /// Reorder a machine's workspaces in the owned document.
++    MoveSpaces(SpaceMove),
+     /// Machine management RPCs — no foreign document is touched. The
+     /// reference TUI has no machine dialogs (parity.md).
+     Machine(MachineOp),
+diff --git a/crates/hc-tui/src/operations/ratio_tests.rs b/crates/hc-tui/src/operations/ratio_tests.rs
+index 6784fe4..62f1277 100644
+--- a/crates/hc-tui/src/operations/ratio_tests.rs
++++ b/crates/hc-tui/src/operations/ratio_tests.rs
+@@ -25,7 +25,7 @@ async fn read_tree(core: &mut testcore::FakeCore, key: &str, root: &Tree, versio
+     .await;
+ }
+ 
+-async fn error(core: &mut testcore::FakeCore, call: &Value, kind: &str) {
++pub(super) async fn error(core: &mut testcore::FakeCore, call: &Value, kind: &str) {
+     let reply = json!({"jsonrpc": "2.0", "id": call["id"], "error": {
+         "code": -32000, "message": kind, "data": {"kind": kind}
+     }});
+@@ -46,7 +46,7 @@ async fn record(core: &mut testcore::FakeCore, call: &Value, state: &str) {
+     core.reply(&call["id"], terminal).await;
+ }
+ 
+-async fn result(store: &mut Store) -> Result<Outcome, String> {
++pub(super) async fn result(store: &mut Store) -> Result<Outcome, String> {
+     tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+         .await
+         .unwrap()
+diff --git a/crates/hc-tui/src/operations/rpc.rs b/crates/hc-tui/src/operations/rpc.rs
+index 22bcec2..f07328a 100644
+--- a/crates/hc-tui/src/operations/rpc.rs
++++ b/crates/hc-tui/src/operations/rpc.rs
+@@ -166,9 +166,10 @@ pub(super) async fn run(
+         Action::Create(_) => &["doc.get", "doc.set", "terminal.run"],
+         Action::Close { .. } => &["doc.get", "doc.set", "terminal.get", "terminal.kill"],
+         Action::RenamePane { .. } => &["terminal.get", "terminal.label"],
+-        Action::Edit(_) | Action::RenameSpace { .. } | Action::Forget { .. } => {
+-            &["doc.get", "doc.set"]
+-        }
++        Action::Edit(_)
++        | Action::RenameSpace { .. }
++        | Action::MoveSpaces(_)
++        | Action::Forget { .. } => &["doc.get", "doc.set"],
+         Action::Machine(_) => &[machine_method],
+         Action::SendLine { .. } => &["terminal.get", "terminal.send"],
+         Action::Interrupt { .. } => &["terminal.get", "terminal.interrupt"],
+diff --git a/crates/hc-tui/src/operations/rpc_actions.rs b/crates/hc-tui/src/operations/rpc_actions.rs
+index ae34933..8ccc3be 100644
+--- a/crates/hc-tui/src/operations/rpc_actions.rs
++++ b/crates/hc-tui/src/operations/rpc_actions.rs
+@@ -56,6 +56,12 @@ pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcom
+                 .await
+                 .map(|w| Outcome::Written(Box::new(w)))
+         }
++        Action::MoveSpaces(moved) => update(client, |document| {
++            moved.apply(document);
++            Ok(())
++        })
++        .await
++        .map(|w| Outcome::Written(Box::new(w))),
+         Action::Machine(op) => {
+             let connected = matches!(op, MachineOp::Connect { .. });
+             let (method, params) = match op {
+diff --git a/crates/hc-tui/src/operations/space_order.rs b/crates/hc-tui/src/operations/space_order.rs
+new file mode 100644
+index 0000000..66735a3
+--- /dev/null
++++ b/crates/hc-tui/src/operations/space_order.rs
+@@ -0,0 +1,87 @@
++//! The workspace order a machine's sidebar shows: hc-tui's own override, kept
++//! in the shared layout document beside the tab order.
++use super::edit::{local_key, split_key};
++use super::{Document, rebase::canonical, tab_key};
++
++/// "Put these workspaces in front of those", so a retry on a newer document
++/// keeps what another client reordered meanwhile.
++#[derive(Debug, Clone)]
++pub struct SpaceMove {
++    pub machine: Option<String>,
++    /// The dragged workspace, or a repository with all its worktrees.
++    pub moved: Vec<String>,
++    /// Everything it lands in front of; empty for the end of the list.
++    pub before: Vec<String>,
++    /// The machine's workspaces in their current order.
++    pub known: Vec<String>,
++}
++
++impl SpaceMove {
++    pub fn apply(&self, document: &mut Document) {
++        let machine = self.machine.as_deref();
++        let mut order = document
++            .spaces
++            .remove(machine.unwrap_or_default())
++            .unwrap_or_default();
++        // An unknown workspace may be one another client has just created; its
++        // stored tabs tell it from a closed one.
++        order.retain(|id| {
++            let tabs = format!("{}/", tab_key(machine, id));
++            self.known.contains(id)
++                || document
++                    .tabs
++                    .iter()
++                    .any(|(key, tab)| key.starts_with(&tabs) && tab.root.is_some())
++        });
++        for id in &self.known {
++            if !order.contains(id) {
++                order.push(id.clone());
++            }
++        }
++        let moved = with_adopted(document, machine, &self.moved)
++            .into_iter()
++            .filter(|id| order.contains(id))
++            .collect::<Vec<_>>();
++        order.retain(|id| !moved.contains(id));
++        let at = order
++            .iter()
++            .position(|id| self.before.contains(id))
++            .unwrap_or(order.len());
++        order.splice(at..at, moved);
++        document
++            .spaces
++            .insert(machine.unwrap_or_default().to_owned(), order);
++    }
++}
++
++/// A folder workspace that got its stable identity since the drag began is
++/// listed under both ids; they move together.
++fn with_adopted(document: &Document, machine: Option<&str>, ids: &[String]) -> Vec<String> {
++    let mut all = Vec::new();
++    for id in ids {
++        let (_, adopted) = canonical(document, "", &tab_key(machine, id));
++        for id in [id.as_str(), local_key(&adopted).unwrap_or(id)] {
++            if !all.iter().any(|known| known == id) {
++                all.push(id.to_owned());
++            }
++        }
++    }
++    all
++}
++
++/// Give a workspace that changes identity the place its old key holds. The old
++/// one stays until the next move: its terminals may not carry the new label.
++pub(super) fn migrate(document: &mut Document, old: &str, new: &str) {
++    if let Some((machine, old)) = split_key(old)
++        && let Some(new) = local_key(new)
++        && let Some(order) = document.spaces.get_mut(machine)
++        && !order.iter().any(|id| id == new)
++        && let Some(at) = order.iter().position(|id| id == old)
++    {
++        order.insert(at + 1, new.to_owned());
++    }
++}
++
++#[cfg(test)]
++#[path = "space_order_tests.rs"]
++mod tests;
+diff --git a/crates/hc-tui/src/operations/space_order_tests.rs b/crates/hc-tui/src/operations/space_order_tests.rs
+new file mode 100644
+index 0000000..d2fbfea
+--- /dev/null
++++ b/crates/hc-tui/src/operations/space_order_tests.rs
+@@ -0,0 +1,154 @@
++use super::super::ratio_tests::{error, result};
++use super::super::tests::{hello, next, request, store};
++use super::super::{Action, edit};
++use super::*;
++use crate::structure::{Adoption, TabLayout, Tree};
++use serde_json::json;
++
++fn ids(names: &[&str]) -> Vec<String> {
++    names.iter().map(|name| (*name).to_owned()).collect()
++}
++
++fn moving(moved: &[&str], before: &[&str], known: &[&str]) -> SpaceMove {
++    SpaceMove {
++        machine: None,
++        moved: ids(moved),
++        before: ids(before),
++        known: ids(known),
++    }
++}
++
++fn ordered(stored: &[&str]) -> Document {
++    let mut document = Document::default();
++    document.spaces.insert(String::new(), ids(stored));
++    document
++}
++
++#[test]
++fn a_move_goes_in_front_of_its_target_or_to_the_end() {
++    let known = ["a", "b", "c", "d"];
++    for (moved, before, expected) in [
++        ("d", &["a"][..], ["d", "a", "b", "c"]),
++        ("a", &["d"][..], ["b", "c", "a", "d"]),
++        ("b", &[][..], ["a", "c", "d", "b"]),
++    ] {
++        let mut document = Document::default();
++        moving(&[moved], before, &known).apply(&mut document);
++        assert_eq!(document.spaces[""], expected, "{moved} before {before:?}");
++    }
++}
++
++#[test]
++fn a_repository_moves_whole_and_is_landed_in_front_of_whole() {
++    // The stored list may hold a repository's checkouts apart; the sidebar
++    // shows them where the first one stands.
++    let stored = ["wt-1", "x", "main", "wt-2", "y"];
++    let group = ["main", "wt-1", "wt-2"];
++    let mut document = ordered(&stored);
++    moving(&["y"], &group, &stored).apply(&mut document);
++    assert_eq!(document.spaces[""], ["y", "wt-1", "x", "main", "wt-2"]);
++    let mut document = ordered(&stored);
++    moving(&group, &["y"], &stored).apply(&mut document);
++    assert_eq!(document.spaces[""], ["x", "main", "wt-1", "wt-2", "y"]);
++}
++
++#[test]
++fn closed_workspaces_leave_the_list_and_ones_still_unseen_stay() {
++    let mut document = ordered(&["closed", "a", "unseen", "b"]);
++    for (space, root) in [("closed", None), ("unseen", Some(Tree::pane("t9")))] {
++        document.tabs.insert(
++            format!("0:/{space}/tab:1:x"),
++            TabLayout {
++                root,
++                ..Default::default()
++            },
++        );
++    }
++    moving(&["b"], &["a"], &["a", "b", "new"]).apply(&mut document);
++    assert_eq!(document.spaces[""], ["b", "a", "unseen", "new"]);
++}
++
++#[test]
++fn each_machine_has_its_own_list() {
++    let mut document = ordered(&["b", "a"]);
++    let mut remote = moving(&["b"], &["a"], &["a", "b"]);
++    remote.machine = Some("host-a".into());
++    remote.apply(&mut document);
++    assert_eq!(document.spaces[""], ["b", "a"]);
++    assert_eq!(document.spaces["host-a"], ["b", "a"]);
++}
++
++#[test]
++fn a_promoted_folder_workspace_keeps_its_place_and_a_stale_drag_still_moves_it() {
++    let (folder, stable) = ("cwd:10:/home/user", "space:4:work");
++    let mut document = ordered(&["a", folder, "b"]);
++    document.adoptions.insert(
++        tab_key(None, folder),
++        Adoption {
++            space: "work".into(),
++            ..Default::default()
++        },
++    );
++    // Renamed only: the terminals still project under the folder id.
++    let mut renamed = document.clone();
++    moving(&[folder], &["a"], &["a", folder, "b"]).apply(&mut renamed);
++    assert_eq!(renamed.spaces[""], [folder, "a", "b"]);
++
++    edit::migrate(
++        &mut document,
++        &[(tab_key(None, folder), tab_key(None, stable))],
++    );
++    assert_eq!(document.spaces[""], ["a", folder, stable, "b"]);
++    document.tabs.insert(
++        tab_key(None, &format!("{stable}/tab:1:x")),
++        TabLayout {
++            root: Some(Tree::pane("t1")),
++            ..Default::default()
++        },
++    );
++    moving(&[folder], &[], &["a", folder, "b"]).apply(&mut document);
++    assert_eq!(document.spaces[""], ["a", "b", folder, stable]);
++}
++
++#[test]
++fn a_document_without_an_order_does_not_gain_the_field() {
++    let value = serde_json::to_value(Document::default()).unwrap();
++    assert!(value.get("spaces").is_none(), "{value}");
++}
++
++#[tokio::test]
++async fn a_conflicting_reorder_is_kept_when_the_move_is_retried() {
++    let (mut store, mut core) = store();
++    // What each attempt reads, and the order it then asks to store.
++    let attempts = [
++        (json!(null), json!({"":["c","a","b"]})),
++        (
++            json!({"schema":1,"future":{"preserve":true},"spaces":{"":["b","a","c"]}}),
++            json!({"":["b","c","a"]}),
++        ),
++    ];
++    let server = tokio::spawn(async move {
++        hello(&mut core, &["doc.get", "doc.set"]).await;
++        let mut writes = Vec::new();
++        for (version, (value, spaces)) in (1..).zip(attempts) {
++            if let Some(refused) = writes.last() {
++                error(&mut core, refused, "conflict").await;
++            }
++            let read = next(&mut core, "doc.get").await;
++            let reply = json!({"version":version,"value":value});
++            core.reply(&read["id"], reply).await;
++            let write = next(&mut core, "doc.set").await;
++            assert_eq!(write["params"]["version"], version);
++            assert_eq!(write["params"]["value"]["spaces"], spaces);
++            writes.push(write);
++        }
++        let last = writes.last().unwrap();
++        assert_eq!(last["params"]["value"]["future"]["preserve"], true);
++        core.reply(&last["id"], json!({"version":3})).await;
++    });
++    let action = Action::MoveSpaces(moving(&["c"], &["a"], &["a", "b", "c"]));
++    store.submit(request(action)).unwrap();
++    let written = result(&mut store).await.unwrap().unwrap_written();
++    assert_eq!(written.version, 3);
++    server.await.unwrap();
++}
+diff --git a/crates/hc-tui/src/project.rs b/crates/hc-tui/src/project.rs
+index 6da61ce..ce18e59 100644
+--- a/crates/hc-tui/src/project.rs
++++ b/crates/hc-tui/src/project.rs
+@@ -406,6 +406,10 @@ fn app_document<'a>(view: &'a View, machine: Option<&str>) -> &'a serde_json::Va
+ #[path = "project_structure_tests.rs"]
+ mod structure_tests;
+ 
++#[cfg(test)]
++#[path = "project_space_order_tests.rs"]
++mod space_order_tests;
++
+ #[cfg(test)]
+ #[path = "project_worker_tests.rs"]
+ mod worker_tests;
+diff --git a/crates/hc-tui/src/project_snapshot.rs b/crates/hc-tui/src/project_snapshot.rs
+index cdaf41d..ba2e151 100644
+--- a/crates/hc-tui/src/project_snapshot.rs
++++ b/crates/hc-tui/src/project_snapshot.rs
+@@ -29,7 +29,16 @@ pub(super) fn structured_snapshot_from_spaces(
+     let mut agents = Vec::new();
+     let mut agent_order = Vec::new();
+     let mut layouts = BTreeMap::new();
+-    for (index, space) in spaces.iter().enumerate() {
++    let mut spaces = spaces.iter().collect::<Vec<_>>();
++    if let Some(order) = own.spaces.get(machine.unwrap_or_default()) {
++        spaces.sort_by_cached_key(|space| {
++            order
++                .iter()
++                .position(|id| id == &space.id)
++                .unwrap_or(usize::MAX)
++        });
++    }
++    for (index, space) in spaces.into_iter().enumerate() {
+         let number = index + 1;
+         let workspace_id = &space.id;
+         let mut ordered = space.tabs.iter().collect::<Vec<_>>();
+diff --git a/crates/hc-tui/src/project_space_order_tests.rs b/crates/hc-tui/src/project_space_order_tests.rs
+new file mode 100644
+index 0000000..39c8e19
+--- /dev/null
++++ b/crates/hc-tui/src/project_space_order_tests.rs
+@@ -0,0 +1,87 @@
++//! The stored workspace order in the projection.
++use super::structure_tests::doc;
++use super::*;
++use crate::chrome::snapshot::ClientEndpointId;
++use crate::sidebar::fixture::{machine, term, view};
++use serde_json::json;
++
++fn spaced(address: &str, space: &str) -> Terminal {
++    let mut terminal = term(address);
++    terminal.labels.insert("herdr.space".into(), space.into());
++    terminal
++}
++
++/// The labels of `endpoint`'s workspaces with their numbers.
++fn shown(projection: &Projection, endpoint: &ClientEndpointId) -> Vec<(usize, String)> {
++    let endpoint = projection
++        .endpoints
++        .iter()
++        .find(|e| &e.endpoint_id == endpoint)
++        .unwrap();
++    let snapshot = endpoint.snapshot.as_deref().unwrap();
++    let spaces = snapshot.workspaces.iter();
++    spaces.map(|w| (w.number, w.label.clone())).collect()
++}
++
++fn numbered(labels: &[&str]) -> Vec<(usize, String)> {
++    (1..)
++        .zip(labels.iter().map(|label| (*label).to_owned()))
++        .collect()
++}
++
++#[test]
++fn the_stored_order_numbers_each_machine_and_unlisted_workspaces_follow() {
++    let terms = ["one", "two", "three"].into_iter().enumerate();
++    let mut all = Vec::new();
++    for (index, space) in terms {
++        all.push(spaced(&format!("t{index}"), space));
++        all.push(spaced(&format!("host-a/t{index}"), space));
++    }
++    let mut v = view(all, vec![machine("host-a", "connected")]);
++    let remote = ClientEndpointId::Remote("host-a".into());
++    let before = project(&v, Some("t0"));
++    assert_eq!(
++        shown(&before, &ClientEndpointId::Local),
++        numbered(&["one", "two", "three"])
++    );
++    doc(
++        &mut v,
++        "hc-tui",
++        None,
++        json!({"schema":1,"spaces":{
++            "":["space:5:three","space:4:gone","space:3:one"],
++            "host-a":["space:3:two"],
++        }}),
++    );
++    let after = project(&v, Some("t0"));
++    assert_eq!(
++        shown(&after, &ClientEndpointId::Local),
++        numbered(&["three", "one", "two"])
++    );
++    assert_eq!(shown(&after, &remote), numbered(&["two", "one", "three"]));
++}
++
++#[test]
++fn the_stored_order_wins_over_the_apps_order() {
++    let mut v = view(vec![term("t1"), term("t2")], vec![]);
++    let space = |id: &str, terminal: &str| {
++        json!({"id":id,"name":id,"folder":"/work","tabs":[
++            {"id":format!("{id}-tab"),"name":"task","root":{"type":"block","content":{"terminal":terminal}}}
++        ]})
++    };
++    let app = json!({"spaces":[space("first", "t1"), space("second", "t2")]});
++    doc(&mut v, "herdr-app", None, app);
++    let app_order = project(&v, Some("t1")).snapshot;
++    let ids: Vec<_> = app_order
++        .workspaces
++        .iter()
++        .map(|w| w.workspace_id.clone())
++        .collect();
++    let stored = json!({"schema":1,"spaces":{"":[ids[1], ids[0]]}});
++    doc(&mut v, "hc-tui", None, stored);
++    let own_order = project(&v, Some("t1"));
++    assert_eq!(
++        shown(&own_order, &ClientEndpointId::Local),
++        numbered(&["second", "first"])
++    );
++}
+diff --git a/crates/hc-tui/src/project_structure_tests.rs b/crates/hc-tui/src/project_structure_tests.rs
+index 7d28c92..a7fc715 100644
+--- a/crates/hc-tui/src/project_structure_tests.rs
++++ b/crates/hc-tui/src/project_structure_tests.rs
+@@ -3,7 +3,7 @@ use crate::sidebar::fixture::{term, view};
+ use serde_json::json;
+ use std::sync::Arc;
+ 
+-fn doc(view: &mut View, name: &str, machine: Option<&str>, value: serde_json::Value) {
++pub(super) fn doc(view: &mut View, name: &str, machine: Option<&str>, value: serde_json::Value) {
+     view.documents_mut().insert(
+         hc_proto::watch::DocKey {
+             machine: machine.map(str::to_owned),
+diff --git a/crates/hc-tui/src/structure/mod.rs b/crates/hc-tui/src/structure/mod.rs
+index 0f844a7..c7de628 100644
+--- a/crates/hc-tui/src/structure/mod.rs
++++ b/crates/hc-tui/src/structure/mod.rs
+@@ -70,6 +70,10 @@ pub struct Document {
+     pub tabs: BTreeMap<String, TabLayout>,
+     #[serde(default)]
+     pub order: BTreeMap<String, Vec<String>>,
++    /// Workspace ids in sidebar order by machine, `""` for the local one.
++    /// Workspaces not listed follow in their usual order.
++    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
++    pub spaces: BTreeMap<String, Vec<String>>,
+     #[serde(default)]
+     pub active: BTreeMap<String, String>,
+     #[serde(default)]
+@@ -87,6 +91,7 @@ impl Default for Document {
+             focus: None,
+             tabs: BTreeMap::new(),
+             order: BTreeMap::new(),
++            spaces: BTreeMap::new(),
+             active: BTreeMap::new(),
+             closed: BTreeMap::new(),
+             adoptions: BTreeMap::new(),
+diff --git a/docs/layout.md b/docs/layout.md
+index 95429a4..a3dd743 100644
+--- a/docs/layout.md
++++ b/docs/layout.md
+@@ -9,11 +9,12 @@ identity. Remote addresses and document keys retain their machine qualification.
+ 
+ Only the connected core's `hc-tui` document is written. Schema 1 stores terminal
+ address trees, focus/previous focus, zoom, tab names/order, active tabs, closed
+-incarnations and adoption agreements. Unknown document/tab fields survive
+-writes; unsupported schemas and unknown tree fields block mutations. Inventory
+-and foreign structure remain authoritative for membership. Missing members join
+-saved trees, stale/cross-tab members are pruned for display, and closed records
+-suppress the matching inventory incarnation.
++incarnations, adoption agreements and the workspace order of each machine
++(`spaces`: machine name, empty for the local one, to a list of workspace ids).
++Unknown document/tab fields survive writes; unsupported schemas and unknown tree
++fields block mutations. Inventory and foreign structure remain authoritative for
++membership. Missing members join saved trees, stale/cross-tab members are pruned
++for display, and closed records suppress the matching inventory incarnation.
+ 
+ Each edit reads the latest document and uses versioned `doc.set`. Explicit CAS
+ conflicts reread and reapply the intention for up to three seconds, with random,
+diff --git a/docs/parity.md b/docs/parity.md
+index 305cf3d..d843888 100644
+--- a/docs/parity.md
++++ b/docs/parity.md
+@@ -1087,6 +1087,13 @@ Everything else on the compared surfaces still diffs normally.
+   a core that offers neither `machine.exec` nor `file.read`, or for
+   agents with no background work in flight, every rendered cell is
+   identical to the reference.
++- **Workspace drag.** herdr moves workspaces in its server's session. hc has no
++  workspace order, so hc-tui keeps its own in the shared layout document and
++  leaves `herdr-app` as it is. Three details differ from the reference. A
++  linked worktree whose checkout is not open is listed on its own and can be
++  dragged. A release that would move nothing, up to two cells from the press,
++  is still a click. The end of the list can also be reached when its last row
++  touches the bottom of the list area.
+ - **`Shift+left-drag` selection bypass in mouse-reporting tiled panes.**
+   Deliberate client usability enhancement (`AD-7`): inside a tiled
+   mouse-reporting pane's inner rect, pressing the left button with exact
+diff --git a/docs/sidebar.md b/docs/sidebar.md
+index 97546bf..504686d 100644
+--- a/docs/sidebar.md
++++ b/docs/sidebar.md
+@@ -215,6 +215,17 @@ displays its numeric position. Creation order and terminal-number tie breaks
+ provide stable ordering. M3 adds the herdr-app document reader and shared
+ layout state.
+ 
++Dragging a workspace row in the expanded sidebar reorders the workspaces of
++its machine, as in herdr 0.9.5. An accent line shows where the row would land.
++A repository's checkout moves together with the linked worktrees listed under
++it, and nothing lands between them. A release beside the sidebar or below the
++list, or a dialog, popup or other overlay opening during the drag, cancels it.
++The order is stored in the shared layout
++document (see [layout](layout.md)) and wins over creation order and over the
++Herdr app's order. Workspaces that are not in it follow at the end, in their
++usual order. Numbers, next/previous workspace, the navigator and the agents
++panel sorted by space all follow the same order.
++
+ Identity uses the raw endpoint, space and tab values. Sanitizing or clipping
+ display text must not merge identities or change focus. Every API string
+ that reaches the display is control-sanitized and fitted using the ported

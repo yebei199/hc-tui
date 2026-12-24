@@ -474,10 +474,10 @@ index bf252bc..3c0db15 100644
              for x in 0..inner.width {
                  if clipped.contains(y, x, None) {
 diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
-index dbf71a4..ec43ffa 100644
+index 30271b3..ac93f25 100644
 --- a/crates/hc-tui/src/app/reload.rs
 +++ b/crates/hc-tui/src/app/reload.rs
-@@ -139,16 +139,20 @@ impl App {
+@@ -137,16 +137,20 @@ impl App {
      }
  
      /// Hands the effective image gate — `terminal.kitty_graphics` AND a

@@ -289,10 +289,10 @@ index 7833c5a..c7ece3c 100644
  use std::collections::{BTreeMap, BTreeSet};
 diff --git a/crates/hc-tui/src/operations/prune.rs b/crates/hc-tui/src/operations/prune.rs
 new file mode 100644
-index 0000000..92e6f46
+index 0000000..70dd2dc
 --- /dev/null
 +++ b/crates/hc-tui/src/operations/prune.rs
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,161 @@
 +//! Take dead panes out of the stored layout, in a write that is made anyway.
 +//!
 +//! A program that ends by itself leaves its pane in the stored trees: no
@@ -304,11 +304,12 @@ index 0000000..92e6f46
 +//! numbers up and never gives one out twice, so `not_found` stays true. A
 +//! finished or kept terminal can come back and a machine that does not answer
 +//! says nothing: both keep their place.
-+use super::*;
++use super::{Document, Edit, edit, rebase};
 +use crate::project::machine_of;
 +use crate::structure::is_opaque_id;
 +use hc_proto::client::{CallError, Client};
 +use hc_proto::terminal::TerminalParams;
++use std::collections::BTreeSet;
 +use std::time::Duration;
 +use tokio::sync::Mutex;
 +
@@ -455,12 +456,13 @@ index 0000000..92e6f46
 +mod tests;
 diff --git a/crates/hc-tui/src/operations/prune_tests.rs b/crates/hc-tui/src/operations/prune_tests.rs
 new file mode 100644
-index 0000000..7a50204
+index 0000000..99e0e77
 --- /dev/null
 +++ b/crates/hc-tui/src/operations/prune_tests.rs
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,186 @@
 +use super::super::tests::{edit, hello, request, store};
 +use super::*;
++use crate::operations::{Action, Change};
 +use crate::structure::{Adoption, TabLayout, Tree};
 +use crate::testcore::{self, FakeCore};
 +use hc_proto::frame::Frame;
@@ -485,29 +487,40 @@ index 0000000..7a50204
 +        let mut asked = Vec::new();
 +        loop {
 +            let call = core.read_request().await;
-+            match call["method"].as_str().unwrap() {
-+                "doc.get" => {
-+                    core.reply(&call["id"], json!({"version": 4, "value": stored}))
-+                        .await
-+                }
-+                "terminal.get" => {
-+                    let id = call["params"]["terminal"].as_str().unwrap().to_owned();
-+                    reply(&mut core, &call, &id, answer(&id)).await;
-+                    asked.push(id);
-+                }
-+                "doc.set" => {
-+                    core.reply(&call["id"], json!({"version": 5})).await;
-+                    let value = call["params"]["value"].clone();
-+                    return (Document::decode(value).unwrap(), asked);
-+                }
-+                other => panic!("unexpected call {other}"),
++            if call["method"] == "doc.set" {
++                core.reply(&call["id"], json!({"version": 5})).await;
++                let value = call["params"]["value"].clone();
++                return (Document::decode(value).unwrap(), asked);
 +            }
++            asked.extend(answer_read(&mut core, &call, &stored, answer).await);
 +        }
 +    });
 +    store.submit(request(Action::Edit(edit))).unwrap();
 +    let outcome = tokio::time::timeout(testcore::DEADLINE, store.results.recv()).await;
 +    assert!(outcome.unwrap().unwrap().is_ok());
 +    server.await.unwrap()
++}
++
++/// Answers a read; the terminal it asked about, if it was a lookup.
++async fn answer_read(
++    core: &mut FakeCore,
++    call: &Value,
++    stored: &Value,
++    answer: fn(&str) -> Result<&'static str, &'static str>,
++) -> Option<String> {
++    match call["method"].as_str().unwrap() {
++        "doc.get" => {
++            core.reply(&call["id"], json!({"version": 4, "value": stored}))
++                .await;
++            None
++        }
++        "terminal.get" => {
++            let id = call["params"]["terminal"].as_str().unwrap();
++            reply(core, call, id, answer(id)).await;
++            Some(id.to_owned())
++        }
++        other => panic!("unexpected call {other}"),
++    }
 +}
 +
 +async fn reply(core: &mut FakeCore, call: &Value, id: &str, answer: Result<&str, &str>) {
@@ -865,11 +878,11 @@ index 2cf7486..0f2cb5c 100644
          change,
      }
  }
-diff --git a/crates/hc-tui/src/placement/mod.rs b/crates/hc-tui/src/placement/mod.rs
+diff --git a/crates/hc-tui/src/placement.rs b/crates/hc-tui/src/placement.rs
 new file mode 100644
 index 0000000..ddf91a3
 --- /dev/null
-+++ b/crates/hc-tui/src/placement/mod.rs
++++ b/crates/hc-tui/src/placement.rs
 @@ -0,0 +1,17 @@
 +//! What a layout edit is built from: facts read from one published view.
 +use crate::project::layout_key;

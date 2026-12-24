@@ -223,7 +223,7 @@ index 70d1129..f7095b7 100644
  mod focus_request_gates;
 diff --git a/crates/hc-tui/src/app/owner_follow.rs b/crates/hc-tui/src/app/owner_follow.rs
 new file mode 100644
-index 0000000..cd89538
+index 0000000..2b27a7e
 --- /dev/null
 +++ b/crates/hc-tui/src/app/owner_follow.rs
 @@ -0,0 +1,113 @@
@@ -231,8 +231,8 @@ index 0000000..cd89538
 +//! tab changes its identity. The first tab or split made in a folder space
 +//! labels every terminal of the space, so its tabs get new ids although
 +//! nothing on screen moved; a lookup under the old id finds the tab gone.
++use super::App;
 +use super::float::FloatKey;
-+use super::*;
 +use crate::chrome::snapshot::{
 +    ClientEndpointId, ClientEndpointStatus, ClientShellEndpoint, ClientShellSnapshot,
 +};

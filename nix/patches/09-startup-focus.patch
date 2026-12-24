@@ -262,7 +262,7 @@ index 0000000..5d613e1
 +}
 diff --git a/crates/hc-tui/src/app/startup_focus.rs b/crates/hc-tui/src/app/startup_focus.rs
 new file mode 100644
-index 0000000..ea3f8f1
+index 0000000..d1245d9
 --- /dev/null
 +++ b/crates/hc-tui/src/app/startup_focus.rs
 @@ -0,0 +1,99 @@
@@ -274,7 +274,7 @@ index 0000000..ea3f8f1
 +//! A slow core shows the first pane after all, and the focus moves when the
 +//! document arrives, unless the user did something by then.
 +use super::input::{MouseEventKind, UiEvent};
-+use super::*;
++use super::{App, Instant, shared};
 +use hc_proto::watch::Link;
 +use std::time::Duration;
 +

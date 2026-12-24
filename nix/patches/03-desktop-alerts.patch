@@ -329,10 +329,10 @@ index 0e4044e..4837445 100644
      seen_looked: std::collections::HashMap<String, u64>,
 diff --git a/crates/hc-tui/src/app/mod_tests/host_alerts.rs b/crates/hc-tui/src/app/mod_tests/host_alerts.rs
 new file mode 100644
-index 0000000..073665b
+index 0000000..8c7eb9f
 --- /dev/null
 +++ b/crates/hc-tui/src/app/mod_tests/host_alerts.rs
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,300 @@
 +//! Desktop notifications and sound files: what the programs on `PATH` get
 +//! to run, and what the outer terminal gets when they do not deliver.
 +use super::m4s2::{app_alerts, captured, publish_word};
@@ -412,6 +412,14 @@ index 0000000..073665b
 +        app.shell.sound.done_path = Some("sounds/done.mp3".into());
 +        app.shell.sound.request_path = Some("sounds/request.mp3".into());
 +        (app, written)
++    }
++
++    /// What the terminal got once the sound for a blocked agent is over.
++    async fn after_a_request(&self) -> Written {
++        let (mut app, written) = self.sound_app();
++        publish_word(&mut app, "t1", "blocked", 1);
++        finish_alert(&mut app).await;
++        written
 +    }
 +}
 +
@@ -550,9 +558,7 @@ index 0000000..073665b
 +    let programs = Programs::new();
 +    programs.add(PLAYER, "exit 0");
 +    programs.add("mpv", "exit 0");
-+    let (mut app, written) = programs.sound_app();
-+    publish_word(&mut app, "t1", "blocked", 1);
-+    finish_alert(&mut app).await;
++    let written = programs.after_a_request().await;
 +    assert_eq!(programs.runs(PLAYER).len(), 1);
 +    assert!(programs.runs("mpv").is_empty());
 +    assert_eq!(bells(&written), 0);
@@ -564,9 +570,7 @@ index 0000000..073665b
 +    let programs = Programs::new();
 +    programs.add("paplay", "exit 1");
 +    programs.add("ffplay", "exit 0");
-+    let (mut app, written) = programs.sound_app();
-+    publish_word(&mut app, "t1", "blocked", 1);
-+    finish_alert(&mut app).await;
++    let written = programs.after_a_request().await;
 +    assert_eq!(programs.runs("paplay").len(), 1);
 +    assert_eq!(
 +        programs.runs("ffplay"),
@@ -579,9 +583,7 @@ index 0000000..073665b
 +async fn the_bell_rings_once_when_no_player_plays_the_file() {
 +    let programs = Programs::new();
 +    programs.add(PLAYER, "exit 1");
-+    let (mut app, written) = programs.sound_app();
-+    publish_word(&mut app, "t1", "blocked", 1);
-+    finish_alert(&mut app).await;
++    let written = programs.after_a_request().await;
 +    assert_eq!(programs.runs(PLAYER).len(), 1);
 +    assert_eq!(bells(&written), 1);
 +}

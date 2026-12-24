@@ -1,6 +1,12 @@
 hc-tui 0.1.53, built from upstream commit [`03ea83b`](https://github.com/followcat/hc-tui/commit/03ea83ba6b2ed2269ae7b1ba5909f9cd107260c9) (tag `v0.1.53`) plus this fork's changes. They are the patches in [`nix/patches`](https://github.com/yebei199/hc-tui/tree/nix/nix/patches), one per change, and are not in upstream. For what 0.1.53 itself does, see the [upstream release](https://github.com/followcat/hc-tui/releases/tag/v0.1.53).
 
-**Added by this fork**
+**New since `nix-v0.1.53-1`**
+
+- Drag a workspace row in the expanded sidebar to reorder your workspaces. A repository's checkout takes its linked worktrees along, a workspace stays on its own machine, and every client sees the same order. Releasing beside the sidebar or below the list cancels, as does a dialog or popup opening during the drag.
+- Pictures that a program places with kitty's Unicode placeholders, as Claude Code does, are now drawn instead of staying blank. They move with their text, into the scrollback and back, and keep their aspect ratio.
+- Set `HC_TUI_RELAUNCH` to the absolute path of the installed command (for example `/etc/profiles/per-user/alice/bin/hc-tui`) and an open client restarts into a newly installed version by itself. It checks every 15 seconds and waits for a quiet moment: no recent input, nothing open or in progress, and the focused pane at its newest line. Programs keep running. Unset, nothing changes.
+
+**Also added by this fork** (already in `nix-v0.1.53-1`)
 
 - `[ui.toast] delivery = "system"` runs `notify-send` (macOS: `terminal-notifier` or AppleScript), and `[ui.sound]` plays `path`, `done_path` and `request_path` with a player found on `PATH`. Without a sound file the bell rings as before.
 - `[ui.sidebar.agents] wrap_rows = true` lets a long agent row continue on a second line. Off by default.
@@ -11,7 +17,7 @@ hc-tui 0.1.53, built from upstream commit [`03ea83b`](https://github.com/followc
 - Floating panes and popups show images.
 - `hc-tui layout` shows and changes workspaces, tabs and splits without opening the UI. See `hc-tui layout --help`.
 
-**Fixed by this fork**
+**Fixed by this fork** (already in `nix-v0.1.53-1`)
 
 - A tab in which 64 splits had ended on their own could not be split again.
 - A floating pane was closed when the first tab or split was made in a workspace started with `hc run`.
@@ -26,8 +32,14 @@ hc-tui 0.1.53, built from upstream commit [`03ea83b`](https://github.com/followc
 
 **Known limits and not verified**
 
+- Pictures drawn before a relaunch are gone until the program draws them again.
+- A Unicode placeholder picture is centred only to the nearest cell edge on its short side, so it can sit up to half a cell off centre.
+- A pane shows at most 512 pieces of placeholder pictures. A picture is one piece, or one per row where text cuts it.
+- With several virtual placements of one image, a cell that names none may pick a different one than kitty would.
+- Placeholder pictures and the relaunch were tested with a terminal emulator standing in for the host, and with a recording of Claude Code's output; not on a real kitty or Ghostty window, and not with a live Claude Code session.
+- `--remote` relaunch was tried with a stand-in `ssh`, not against a real ssh remote. A relaunch through a real Nix profile link was not tried.
 - `hc-tui --remote <host> layout …` starts a stopped core on that host.
 - After hiding and showing a floating pane, its image returns only when the program draws it again.
 - Images in floating panes and the sound players were tested with stand-ins, not on a real kitty window and not by ear. macOS was not tested.
-- The test suite was run on the patched source with the same result as on unpatched upstream, but not in this build, which checks only the version output.
+- The test suite passes on the patched source, but it is not run in this build, which checks only the version output.
 - Only tested on NixOS, with herdr-core 0.1.23.

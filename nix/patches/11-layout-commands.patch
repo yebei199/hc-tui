@@ -864,6 +864,67 @@ index 84e6b58..f257327 100644
                  self.focused = Some(focus);
              }
              self.layout_seen = Some(stamp);
+diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
+index b39bef2..3eb1233 100644
+--- a/crates/hc-tui/src/app/shared_focus_tests.rs
++++ b/crates/hc-tui/src/app/shared_focus_tests.rs
+@@ -108,6 +108,29 @@ async fn serve_until(
+     }
+ }
+ 
++/// This client has just created `terminal`: it takes the focus and the size.
++fn create_locally(app: &mut App, terminal: &str) {
++    app.sizing.record_written(
++        1,
++        "id-host-a".into(),
++        LocalLayoutEffect {
++            focus: Some(terminal.into()),
++            claim_focus: true,
++            geometry_changed: true,
++            ..Default::default()
++        },
++    );
++    app.reconcile_published_view();
++}
++
++/// `core` finishes the first screen of the focused pane.
++async fn first_paint(app: &mut App, core: &mut testcore::FakeCore) {
++    core.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
++    while !app.pane.has_fresh_paint() {
++        drive_one(app).await;
++    }
++}
++
+ async fn drain_events(app: &mut App) {
+     tokio::task::yield_now().await;
+     while let Ok(ev) = app.pane_rx.try_recv() {
+@@ -453,24 +476,11 @@ async fn single_client_owned_tab_resizes_after_switch_while_foreign_offtab_chang
+     let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+ 
+     // Local creation claims `t1` immediately and records ownership.
+-    app.sizing.record_written(
+-        1,
+-        "id-host-a".into(),
+-        LocalLayoutEffect {
+-            focus: Some("t1".into()),
+-            claim_focus: true,
+-            geometry_changed: true,
+-            ..Default::default()
+-        },
+-    );
+-    app.reconcile_published_view();
++    create_locally(&mut app, "t1");
+     assert_eq!(app.focused.as_deref(), Some("t1"));
+     let (mut t1_core, t1_params) = serve_until(&mut requests, &app, "t1", false).await;
+     assert!(!t1_params.resumed, "locally created terminal claims size");
+-    t1_core.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
+-    while !app.pane.has_fresh_paint() {
+-        drive_one(&mut app).await;
+-    }
++    first_paint(&mut app, &mut t1_core).await;
+     draw_now(&mut app, &mut term);
+     let (mut t1_lease, t1_lease_params) = serve_until(&mut requests, &app, "t1", false).await;
+     assert!(
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
 index c36aead..1af0c28 100644
 --- a/crates/hc-tui/src/app/sizing.rs
@@ -998,7 +1059,7 @@ index c36aead..1af0c28 100644
      }
  
 diff --git a/crates/hc-tui/src/app/startup_and_size_tests.rs b/crates/hc-tui/src/app/startup_and_size_tests.rs
-index 5d613e1..95ea3d7 100644
+index 5d613e1..90d11f5 100644
 --- a/crates/hc-tui/src/app/startup_and_size_tests.rs
 +++ b/crates/hc-tui/src/app/startup_and_size_tests.rs
 @@ -1,4 +1,5 @@
@@ -1008,7 +1069,7 @@ index 5d613e1..95ea3d7 100644
  use super::*;
  
  /// What the watcher publishes with the first terminal list: the document is
-@@ -116,3 +117,105 @@ async fn without_a_usable_layout_document_the_first_pane_opens() {
+@@ -116,3 +117,101 @@ async fn without_a_usable_layout_document_the_first_pane_opens() {
          assert_eq!(app.focused.as_deref(), Some("t2"));
      }
  }
@@ -1024,6 +1085,21 @@ index 5d613e1..95ea3d7 100644
 +    core.send_stream(CH, Kind::Resize, &payload).await;
 +}
 +
++/// How the client opens `terminal` next. Nothing is answered: the other
++/// attaches may be to terminals that are gone by now.
++async fn opens(
++    requests: &mut mpsc::Receiver<(testcore::FakeCore, AttachParams)>,
++    terminal: &str,
++) -> AttachParams {
++    loop {
++        let request = timeout(testcore::DEADLINE, requests.recv()).await;
++        let (_, params) = request.expect("the terminal opens again").unwrap();
++        if params.terminal == terminal && !params.observe {
++            return params;
++        }
++    }
++}
++
 +/// A script splits the watched tab and the new pane later ends by itself. No
 +/// client of this process made either change, yet its own terminal must fit
 +/// its pane both times.
@@ -1031,22 +1107,9 @@ index 5d613e1..95ea3d7 100644
 +async fn an_owned_terminal_follows_a_layout_somebody_else_changed() {
 +    let (mut app, mut requests) = test_app(vec![make_term("t1", "tab1", 1, 80, 24)]);
 +    let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
-+    app.sizing.record_written(
-+        1,
-+        "id-host-a".into(),
-+        LocalLayoutEffect {
-+            focus: Some("t1".into()),
-+            claim_focus: true,
-+            geometry_changed: true,
-+            ..Default::default()
-+        },
-+    );
-+    app.reconcile_published_view();
++    create_locally(&mut app, "t1");
 +    let (mut active, _) = serve_until(&mut requests, &app, "t1", false).await;
-+    active.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
-+    while !app.pane.has_fresh_paint() {
-+        drive_one(&mut app).await;
-+    }
++    first_paint(&mut app, &mut active).await;
 +    draw_now(&mut app, &mut term);
 +    let (_lease, _) = serve_until(&mut requests, &app, "t1", false).await;
 +    drain_events(&mut app).await;
@@ -1105,13 +1168,7 @@ index 5d613e1..95ea3d7 100644
 +    app.view.inventory_mut().replace(6, vec![owned]);
 +    app.reconcile_published_view();
 +    assert_eq!(app.focused.as_deref(), Some("t1"));
-+    let params = loop {
-+        let request = timeout(testcore::DEADLINE, requests.recv()).await;
-+        let (_, params) = request.expect("t1 opens again").unwrap();
-+        if params.terminal == "t1" && !params.observe {
-+            break params;
-+        }
-+    };
++    let params = opens(&mut requests, "t1").await;
 +    assert!(!params.resumed, "a returning focus keeps the size");
 +}
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
@@ -1219,12 +1276,227 @@ index 30f95f2..ee9291c 100644
  /// One bounded connect to the socket. The timeout keeps a listener
  /// that never accepts from stalling the task; it maps to an error that
  /// `dead` treats as "something answers".
+diff --git a/crates/hc-tui/src/layout_cli.rs b/crates/hc-tui/src/layout_cli.rs
+new file mode 100644
+index 0000000..26ee684
+--- /dev/null
++++ b/crates/hc-tui/src/layout_cli.rs
+@@ -0,0 +1,209 @@
++//! `hc-tui layout …`: headless commands over the shared layout, so other
++//! programs open tabs, split panes, name and focus things without reading or
++//! writing the layout document themselves. They need no terminal, run inside
++//! hc terminals and services alike, and never start a core.
++//!
++//! One command is one connection: read the core's terminals and documents,
++//! act through the same [`Store`](crate::operations::Store) the UI uses,
++//! print one JSON object. Contract and output shapes: `docs/layout.md`.
++mod args;
++mod failure;
++mod focus;
++mod run;
++mod session;
++mod show;
++
++#[cfg(test)]
++mod args_tests;
++#[cfg(test)]
++mod fake;
++#[cfg(test)]
++mod tests;
++#[cfg(test)]
++mod upkeep_tests;
++
++pub use failure::Failure;
++
++use crate::cli::Options;
++use crate::operations::{Action, Change};
++use args::Command;
++use hc_proto::endpoint::{self, Endpoint, Env, Platform};
++use serde_json::{Value, json};
++use session::{Local, Session, Settings};
++use std::ffi::OsStr;
++use std::io::Write as _;
++use std::process::ExitCode;
++use std::time::Duration;
++
++/// Connecting and reading the core's state.
++const READ: Duration = Duration::from_secs(4);
++/// The same over ssh or `docker exec`, which may log in first.
++const READ_REMOTE: Duration = Duration::from_secs(15);
++
++/// Help for `hc-tui layout --help`.
++pub const HELP: &str = "\
++Headless layout commands: open, split, name, close and focus panes from
++scripts. No terminal needed, never starts a stopped core.
++
++Usage: hc-tui [--session <NAME>] [--remote <TARGET>] layout <COMMAND>
++
++  show                             Workspaces, tabs and splits in sidebar order
++  run <PLACE> [OPTIONS] [-- <PROGRAM> [ARGS]...]
++                                   Start a program (default: the shell) in a
++                                   new pane. PLACE is one of
++      --split <T> right|down [--ratio <R>]   beside T, which keeps share R (0.5)
++      --tab <T> [--name <NAME>]              a new tab in T's workspace
++      --space [--name <NAME>]                a new workspace
++                                   OPTIONS
++      --cwd <DIR>    Folder (default: T's; for --space the current one)
++      --title <TEXT> The pane's name
++      --env <K=V>    Extra environment, repeatable
++      --focus        Show it in every connected hc-tui; otherwise nobody's
++                     focus moves
++  rename --tab <T> <NAME>          Name the tab holding T
++  rename --space <T> <NAME>        Name the workspace holding T; an empty NAME
++                                   restores the automatic one
++  close <T>                        End T and take it out of its tab
++  focus <T>                        Show T in every connected hc-tui
++
++T is a terminal address such as t7 (inside a terminal: $HC_TERMINAL_ID).
++Prints one JSON object. A failure prints {\"error\":{\"kind\",\"message\"}} on
++stderr and exits 1, or 3 when no core runs (kind core_stopped). With a
++\"terminal\" in the error that program did start: do not run it again.";
++
++/// Runs one command and prints its result; the process exit code.
++pub async fn main(
++    options: &Options,
++    args: &[String],
++    env: &Env,
++    platform: &dyn Platform,
++) -> ExitCode {
++    let output = match args::parse(args) {
++        Ok(Command::Help) => Ok(HELP.to_owned()),
++        Ok(command) => connect(options, env, platform, &command)
++            .await
++            .map(|value| value.to_string()),
++        Err(failure) => Err(failure),
++    };
++    match output {
++        // A closed pipe is the reader's choice, not a failure of the command.
++        Ok(text) => {
++            let _ = writeln!(std::io::stdout(), "{text}");
++            ExitCode::SUCCESS
++        }
++        Err(failure) => {
++            let _ = writeln!(std::io::stderr(), "{}", failure.to_json());
++            ExitCode::from(failure.exit_code())
++        }
++    }
++}
++
++/// Runs `command` on the endpoint the options name.
++async fn connect(
++    options: &Options,
++    env: &Env,
++    platform: &dyn Platform,
++    command: &Command,
++) -> Result<Value, Failure> {
++    let endpoint = endpoint::resolve(
++        env,
++        options.session.as_deref(),
++        options.remote.as_deref(),
++        platform,
++    )
++    .map_err(|e| Failure::usage(format!("endpoint: {e}")))?;
++    let config = crate::config::load(&crate::config::config_path()).config;
++    let settings = Settings {
++        opts: crate::structure::ReadOptions {
++            nest_workers: config.ui.nest_worker_terminals,
++        },
++        register_herdr_app: config.experimental.register_herdr_app_terminals,
++        local: matches!(endpoint, Endpoint::Local(_)).then(|| Local {
++            home: env
++                .get(OsStr::new("HOME"))
++                .and_then(|home| home.to_str())
++                .map(str::to_owned),
++            folder: std::env::current_dir().ok(),
++        }),
++    };
++    let rpc = hc_proto::client::shared_rpc(endpoint.clone(), None);
++    let sub = hc_proto::watch::subscription_opener(&endpoint, None, Default::default());
++    let read = if endpoint.is_remote() {
++        READ_REMOTE
++    } else {
++        READ
++    };
++    let session = tokio::time::timeout(read, Session::open(rpc, sub, command.target(), settings))
++        .await
++        .map_err(|_| Failure::timeout("the core did not answer in time; nothing was done"))??;
++    perform(&session, command).await
++}
++
++/// Everything after the reads, on an open session. Each step bounds itself,
++/// so a slow last one cannot hide what the ones before it did.
++async fn perform(session: &Session, command: &Command) -> Result<Value, Failure> {
++    match command {
++        Command::Help => Ok(Value::Null),
++        Command::Show => Ok(show::show(session).await),
++        Command::Run(request) => run::run(session, request).await,
++        Command::RenameTab { terminal, name } => rename_tab(session, terminal, name).await,
++        Command::RenameSpace { terminal, name } => rename_space(session, terminal, name).await,
++        Command::Close(terminal) => close(session, terminal).await,
++        Command::Focus(terminal) => focus::focus(session, terminal).await,
++    }
++}
++
++async fn rename_tab(session: &Session, terminal: &str, name: &str) -> Result<Value, Failure> {
++    let projection = session.project(Some(terminal));
++    let edit = session
++        .read(&projection, terminal)
++        .layout_edit(Change::Name(name.to_owned()))
++        .ok_or_else(|| Failure::not_a_pane(terminal))?;
++    session.act_on(terminal, Action::Edit(edit)).await?;
++    Ok(done(terminal))
++}
++
++async fn rename_space(session: &Session, terminal: &str, name: &str) -> Result<Value, Failure> {
++    let pane = session.pane_of(terminal)?;
++    let projection = session.project(Some(&pane));
++    let snapshot = &projection.snapshot;
++    let workspace = snapshot
++        .workspaces
++        .iter()
++        .find(|w| Some(&w.workspace_id) == snapshot.focused_workspace_id.as_ref())
++        .ok_or_else(|| Failure::not_a_pane(terminal))?;
++    let machine = crate::project::machine_of(&pane).map(str::to_owned);
++    let (key, mut proposal) = crate::placement::workspace_rename(machine, workspace);
++    proposal.name = name.to_owned();
++    proposal.custom_label = !name.is_empty();
++    session
++        .act_on(terminal, Action::RenameSpace { key, proposal })
++        .await?;
++    Ok(done(terminal))
++}
++
++async fn close(session: &Session, terminal: &str) -> Result<Value, Failure> {
++    let projection = session.project(Some(terminal));
++    let snapshot = &projection.snapshot;
++    let pane = snapshot
++        .panes
++        .iter()
++        .find(|pane| pane.pane_id == terminal)
++        .ok_or_else(|| Failure::not_a_pane(terminal))?;
++    let action = session
++        .read(&projection, terminal)
++        .close_action(
++            None,
++            &pane.workspace_id,
++            Some(&pane.tab_id),
++            vec![terminal.to_owned()],
++        )
++        .ok_or_else(|| Failure::not_a_pane(terminal))?;
++    session.act_on(terminal, action).await?;
++    Ok(done(terminal))
++}
++
++/// What a command without a result of its own prints.
++fn done(terminal: &str) -> Value {
++    json!({ "terminal": terminal })
++}
 diff --git a/crates/hc-tui/src/layout_cli/args.rs b/crates/hc-tui/src/layout_cli/args.rs
 new file mode 100644
-index 0000000..52746d3
+index 0000000..3226248
 --- /dev/null
 +++ b/crates/hc-tui/src/layout_cli/args.rs
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,235 @@
 +//! The words after `hc-tui layout`.
 +use super::failure::Failure;
 +
@@ -1338,6 +1610,10 @@ index 0000000..52746d3
 +    space: bool,
 +    ratio: Option<f32>,
 +    name: Option<String>,
++    cwd: Option<String>,
++    title: Option<String>,
++    env: Vec<(String, String)>,
++    focus: bool,
 +}
 +
 +fn run(words: &[&str]) -> Result<Run, Failure> {
@@ -1345,8 +1621,7 @@ index 0000000..52746d3
 +        Some(at) => (&words[..at], &words[at + 1..]),
 +        None => words.split_at(words.len()),
 +    };
-+    let mut place = RunWords::default();
-+    let (mut cwd, mut title, mut env, mut focus) = (None, None, Vec::new(), false);
++    let mut written = RunWords::default();
 +    let mut options = options.iter().copied();
 +    while let Some(word) = options.next() {
 +        // `--name=x` and `--name x` are the same.
@@ -1354,57 +1629,59 @@ index 0000000..52746d3
 +            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
 +            _ => (word, None),
 +        };
-+        let mut value = || {
++        let known = written.take(flag, || {
 +            inline
 +                .take()
 +                .or_else(|| options.next())
 +                .map(str::to_owned)
 +                .ok_or_else(|| Failure::usage(format!("{flag} needs a value")))
-+        };
-+        match flag {
-+            "--split" => {
-+                let target = terminal(&value()?)?;
-+                let vertical = match value()?.as_str() {
-+                    "right" => false,
-+                    "down" => true,
-+                    other => {
-+                        return Err(Failure::usage(format!(
-+                            "--split <terminal> right|down, not '{other}'"
-+                        )));
-+                    }
-+                };
-+                place.split = Some((target, vertical));
-+            }
-+            "--tab" => place.tab = Some(terminal(&value()?)?),
-+            "--space" => place.space = true,
-+            "--ratio" => place.ratio = Some(ratio(&value()?)?),
-+            "--name" => place.name = Some(value()?.trim().to_owned()),
-+            "--cwd" => cwd = Some(value()?),
-+            "--title" => title = Some(value()?),
-+            "--env" => env.push(variable(&value()?)?),
-+            "--focus" => focus = true,
-+            _ => {
-+                return Err(Failure::usage(format!(
-+                    "unexpected argument '{word}'; the program goes after --"
-+                )));
-+            }
++        })?;
++        if !known {
++            return Err(Failure::usage(format!(
++                "unexpected argument '{word}'; the program goes after --"
++            )));
 +        }
 +        if inline.is_some() {
 +            return Err(Failure::usage(format!("{flag} takes no value")));
 +        }
 +    }
 +    Ok(Run {
-+        place: place.checked()?,
-+        cwd,
-+        title,
-+        env,
-+        focus,
++        place: written.place()?,
++        cwd: written.cwd,
++        title: written.title,
++        env: written.env,
++        focus: written.focus,
 +        argv: argv.iter().map(|word| (*word).to_owned()).collect(),
 +    })
 +}
 +
 +impl RunWords {
-+    fn checked(self) -> Result<Place, Failure> {
++    /// Stores the option `flag`; `value` reads the next word that belongs to
++    /// it. `false` when `run` has no such option.
++    fn take(
++        &mut self,
++        flag: &str,
++        mut value: impl FnMut() -> Result<String, Failure>,
++    ) -> Result<bool, Failure> {
++        match flag {
++            "--split" => {
++                let target = terminal(&value()?)?;
++                self.split = Some((target, vertical(&value()?)?));
++            }
++            "--tab" => self.tab = Some(terminal(&value()?)?),
++            "--space" => self.space = true,
++            "--ratio" => self.ratio = Some(ratio(&value()?)?),
++            "--name" => self.name = Some(value()?.trim().to_owned()),
++            "--cwd" => self.cwd = Some(value()?),
++            "--title" => self.title = Some(value()?),
++            "--env" => self.env.push(variable(&value()?)?),
++            "--focus" => self.focus = true,
++            _ => return Ok(false),
++        }
++        Ok(true)
++    }
++
++    fn place(&self) -> Result<Place, Failure> {
 +        if self.ratio.is_some() && self.split.is_none() {
 +            return Err(Failure::usage("--ratio goes with --split"));
 +        }
@@ -1413,19 +1690,32 @@ index 0000000..52746d3
 +                "--name goes with --tab or --space; --title names a pane",
 +            ));
 +        }
-+        let name = self.name.unwrap_or_default();
-+        match (self.split, self.tab, self.space) {
++        let name = self.name.clone().unwrap_or_default();
++        match (&self.split, &self.tab, self.space) {
 +            (Some((target, vertical)), None, false) => Ok(Place::Split {
-+                target,
-+                vertical,
++                target: target.clone(),
++                vertical: *vertical,
 +                ratio: self.ratio.unwrap_or(0.5),
 +            }),
-+            (None, Some(target), false) => Ok(Place::Tab { target, name }),
++            (None, Some(target), false) => Ok(Place::Tab {
++                target: target.clone(),
++                name,
++            }),
 +            (None, None, true) => Ok(Place::Space { name }),
 +            _ => Err(Failure::usage(
 +                "run needs exactly one of --split, --tab and --space",
 +            )),
 +        }
++    }
++}
++
++fn vertical(direction: &str) -> Result<bool, Failure> {
++    match direction {
++        "right" => Ok(false),
++        "down" => Ok(true),
++        other => Err(Failure::usage(format!(
++            "--split <terminal> right|down, not '{other}'"
++        ))),
 +    }
 +}
 +
@@ -1583,10 +1873,10 @@ index 0000000..d973127
 +}
 diff --git a/crates/hc-tui/src/layout_cli/failure.rs b/crates/hc-tui/src/layout_cli/failure.rs
 new file mode 100644
-index 0000000..ffb13bf
+index 0000000..d3b962a
 --- /dev/null
 +++ b/crates/hc-tui/src/layout_cli/failure.rs
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,131 @@
 +//! Why a layout command failed, as callers read it: a stable `kind`, a
 +//! sentence and an exit code.
 +use hc_proto::client::{CallError, Error};
@@ -1692,6 +1982,30 @@ index 0000000..ffb13bf
 +            error["terminal"] = json!(terminal);
 +        }
 +        json!({ "error": error }).to_string()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use hc_proto::jsonrpc::{RpcError, error_kind};
++
++    #[test]
++    fn a_failed_call_says_whether_the_target_the_core_or_the_time_was_missing() {
++        let answered = |kind| CallError::Rpc(RpcError::new(-32000, kind, kind, ""));
++        let unsupported = CallError::Unsupported {
++            method: "terminal.run".into(),
++            reason: "too old".into(),
++        };
++        for (error, kind) in [
++            (answered(error_kind::NOT_FOUND), "not_found"),
++            (answered(error_kind::CONFLICT), "failed"),
++            (CallError::Timeout, "timeout"),
++            (CallError::Closed, "unavailable"),
++            (unsupported, "unavailable"),
++        ] {
++            assert_eq!(Failure::call(&error).kind, kind, "{error}");
++        }
 +    }
 +}
 diff --git a/crates/hc-tui/src/layout_cli/fake.rs b/crates/hc-tui/src/layout_cli/fake.rs
@@ -1997,221 +2311,6 @@ index 0000000..a76c9fe
 +            Err(error) => return Err(Failure::call(&error)),
 +        }
 +    }
-+}
-diff --git a/crates/hc-tui/src/layout_cli/mod.rs b/crates/hc-tui/src/layout_cli/mod.rs
-new file mode 100644
-index 0000000..26ee684
---- /dev/null
-+++ b/crates/hc-tui/src/layout_cli/mod.rs
-@@ -0,0 +1,209 @@
-+//! `hc-tui layout …`: headless commands over the shared layout, so other
-+//! programs open tabs, split panes, name and focus things without reading or
-+//! writing the layout document themselves. They need no terminal, run inside
-+//! hc terminals and services alike, and never start a core.
-+//!
-+//! One command is one connection: read the core's terminals and documents,
-+//! act through the same [`Store`](crate::operations::Store) the UI uses,
-+//! print one JSON object. Contract and output shapes: `docs/layout.md`.
-+mod args;
-+mod failure;
-+mod focus;
-+mod run;
-+mod session;
-+mod show;
-+
-+#[cfg(test)]
-+mod args_tests;
-+#[cfg(test)]
-+mod fake;
-+#[cfg(test)]
-+mod tests;
-+#[cfg(test)]
-+mod upkeep_tests;
-+
-+pub use failure::Failure;
-+
-+use crate::cli::Options;
-+use crate::operations::{Action, Change};
-+use args::Command;
-+use hc_proto::endpoint::{self, Endpoint, Env, Platform};
-+use serde_json::{Value, json};
-+use session::{Local, Session, Settings};
-+use std::ffi::OsStr;
-+use std::io::Write as _;
-+use std::process::ExitCode;
-+use std::time::Duration;
-+
-+/// Connecting and reading the core's state.
-+const READ: Duration = Duration::from_secs(4);
-+/// The same over ssh or `docker exec`, which may log in first.
-+const READ_REMOTE: Duration = Duration::from_secs(15);
-+
-+/// Help for `hc-tui layout --help`.
-+pub const HELP: &str = "\
-+Headless layout commands: open, split, name, close and focus panes from
-+scripts. No terminal needed, never starts a stopped core.
-+
-+Usage: hc-tui [--session <NAME>] [--remote <TARGET>] layout <COMMAND>
-+
-+  show                             Workspaces, tabs and splits in sidebar order
-+  run <PLACE> [OPTIONS] [-- <PROGRAM> [ARGS]...]
-+                                   Start a program (default: the shell) in a
-+                                   new pane. PLACE is one of
-+      --split <T> right|down [--ratio <R>]   beside T, which keeps share R (0.5)
-+      --tab <T> [--name <NAME>]              a new tab in T's workspace
-+      --space [--name <NAME>]                a new workspace
-+                                   OPTIONS
-+      --cwd <DIR>    Folder (default: T's; for --space the current one)
-+      --title <TEXT> The pane's name
-+      --env <K=V>    Extra environment, repeatable
-+      --focus        Show it in every connected hc-tui; otherwise nobody's
-+                     focus moves
-+  rename --tab <T> <NAME>          Name the tab holding T
-+  rename --space <T> <NAME>        Name the workspace holding T; an empty NAME
-+                                   restores the automatic one
-+  close <T>                        End T and take it out of its tab
-+  focus <T>                        Show T in every connected hc-tui
-+
-+T is a terminal address such as t7 (inside a terminal: $HC_TERMINAL_ID).
-+Prints one JSON object. A failure prints {\"error\":{\"kind\",\"message\"}} on
-+stderr and exits 1, or 3 when no core runs (kind core_stopped). With a
-+\"terminal\" in the error that program did start: do not run it again.";
-+
-+/// Runs one command and prints its result; the process exit code.
-+pub async fn main(
-+    options: &Options,
-+    args: &[String],
-+    env: &Env,
-+    platform: &dyn Platform,
-+) -> ExitCode {
-+    let output = match args::parse(args) {
-+        Ok(Command::Help) => Ok(HELP.to_owned()),
-+        Ok(command) => connect(options, env, platform, &command)
-+            .await
-+            .map(|value| value.to_string()),
-+        Err(failure) => Err(failure),
-+    };
-+    match output {
-+        // A closed pipe is the reader's choice, not a failure of the command.
-+        Ok(text) => {
-+            let _ = writeln!(std::io::stdout(), "{text}");
-+            ExitCode::SUCCESS
-+        }
-+        Err(failure) => {
-+            let _ = writeln!(std::io::stderr(), "{}", failure.to_json());
-+            ExitCode::from(failure.exit_code())
-+        }
-+    }
-+}
-+
-+/// Runs `command` on the endpoint the options name.
-+async fn connect(
-+    options: &Options,
-+    env: &Env,
-+    platform: &dyn Platform,
-+    command: &Command,
-+) -> Result<Value, Failure> {
-+    let endpoint = endpoint::resolve(
-+        env,
-+        options.session.as_deref(),
-+        options.remote.as_deref(),
-+        platform,
-+    )
-+    .map_err(|e| Failure::usage(format!("endpoint: {e}")))?;
-+    let config = crate::config::load(&crate::config::config_path()).config;
-+    let settings = Settings {
-+        opts: crate::structure::ReadOptions {
-+            nest_workers: config.ui.nest_worker_terminals,
-+        },
-+        register_herdr_app: config.experimental.register_herdr_app_terminals,
-+        local: matches!(endpoint, Endpoint::Local(_)).then(|| Local {
-+            home: env
-+                .get(OsStr::new("HOME"))
-+                .and_then(|home| home.to_str())
-+                .map(str::to_owned),
-+            folder: std::env::current_dir().ok(),
-+        }),
-+    };
-+    let rpc = hc_proto::client::shared_rpc(endpoint.clone(), None);
-+    let sub = hc_proto::watch::subscription_opener(&endpoint, None, Default::default());
-+    let read = if endpoint.is_remote() {
-+        READ_REMOTE
-+    } else {
-+        READ
-+    };
-+    let session = tokio::time::timeout(read, Session::open(rpc, sub, command.target(), settings))
-+        .await
-+        .map_err(|_| Failure::timeout("the core did not answer in time; nothing was done"))??;
-+    perform(&session, command).await
-+}
-+
-+/// Everything after the reads, on an open session. Each step bounds itself,
-+/// so a slow last one cannot hide what the ones before it did.
-+async fn perform(session: &Session, command: &Command) -> Result<Value, Failure> {
-+    match command {
-+        Command::Help => Ok(Value::Null),
-+        Command::Show => Ok(show::show(session).await),
-+        Command::Run(request) => run::run(session, request).await,
-+        Command::RenameTab { terminal, name } => rename_tab(session, terminal, name).await,
-+        Command::RenameSpace { terminal, name } => rename_space(session, terminal, name).await,
-+        Command::Close(terminal) => close(session, terminal).await,
-+        Command::Focus(terminal) => focus::focus(session, terminal).await,
-+    }
-+}
-+
-+async fn rename_tab(session: &Session, terminal: &str, name: &str) -> Result<Value, Failure> {
-+    let projection = session.project(Some(terminal));
-+    let edit = session
-+        .read(&projection, terminal)
-+        .layout_edit(Change::Name(name.to_owned()))
-+        .ok_or_else(|| Failure::not_a_pane(terminal))?;
-+    session.act_on(terminal, Action::Edit(edit)).await?;
-+    Ok(done(terminal))
-+}
-+
-+async fn rename_space(session: &Session, terminal: &str, name: &str) -> Result<Value, Failure> {
-+    let pane = session.pane_of(terminal)?;
-+    let projection = session.project(Some(&pane));
-+    let snapshot = &projection.snapshot;
-+    let workspace = snapshot
-+        .workspaces
-+        .iter()
-+        .find(|w| Some(&w.workspace_id) == snapshot.focused_workspace_id.as_ref())
-+        .ok_or_else(|| Failure::not_a_pane(terminal))?;
-+    let machine = crate::project::machine_of(&pane).map(str::to_owned);
-+    let (key, mut proposal) = crate::placement::workspace_rename(machine, workspace);
-+    proposal.name = name.to_owned();
-+    proposal.custom_label = !name.is_empty();
-+    session
-+        .act_on(terminal, Action::RenameSpace { key, proposal })
-+        .await?;
-+    Ok(done(terminal))
-+}
-+
-+async fn close(session: &Session, terminal: &str) -> Result<Value, Failure> {
-+    let projection = session.project(Some(terminal));
-+    let snapshot = &projection.snapshot;
-+    let pane = snapshot
-+        .panes
-+        .iter()
-+        .find(|pane| pane.pane_id == terminal)
-+        .ok_or_else(|| Failure::not_a_pane(terminal))?;
-+    let action = session
-+        .read(&projection, terminal)
-+        .close_action(
-+            None,
-+            &pane.workspace_id,
-+            Some(&pane.tab_id),
-+            vec![terminal.to_owned()],
-+        )
-+        .ok_or_else(|| Failure::not_a_pane(terminal))?;
-+    session.act_on(terminal, action).await?;
-+    Ok(done(terminal))
-+}
-+
-+/// What a command without a result of its own prints.
-+fn done(terminal: &str) -> Value {
-+    json!({ "terminal": terminal })
 +}
 diff --git a/crates/hc-tui/src/layout_cli/run.rs b/crates/hc-tui/src/layout_cli/run.rs
 new file mode 100644
@@ -2750,10 +2849,10 @@ index 0000000..51cdbf8
 +}
 diff --git a/crates/hc-tui/src/layout_cli/tests.rs b/crates/hc-tui/src/layout_cli/tests.rs
 new file mode 100644
-index 0000000..92bd736
+index 0000000..e4b9172
 --- /dev/null
 +++ b/crates/hc-tui/src/layout_cli/tests.rs
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,394 @@
 +use super::fake::{Core, terminal};
 +use super::*;
 +use crate::structure::{BESIDE_LABEL, Tree};
@@ -2773,6 +2872,26 @@ index 0000000..92bd736
 +        terminal("t2", "one"),
 +        terminal("t3", "two"),
 +    ])
++}
++
++/// The same with t1 and t2 side by side in the stored layout.
++fn core_with_a_split() -> Core {
++    let core = core();
++    core.set_layout(json!({"schema": 1, "tabs": {
++        key(ONE): {"root": Tree::split(pane("t1"), pane("t2"), false, 0.3)}
++    }}));
++    core
++}
++
++/// The tree of `core_with_a_split` once t4 opened below t1, which keeps
++/// `ratio`.
++fn t4_below_t1(ratio: f32) -> Tree {
++    Tree::split(
++        Tree::split(pane("t1"), pane("t4"), true, ratio),
++        pane("t2"),
++        false,
++        0.3,
++    )
 +}
 +
 +fn pane(terminal: &str) -> Tree {
@@ -2871,12 +2990,7 @@ index 0000000..92bd736
 +        json!({"herdr.space": "work", "herdr.tab": "one", "herdr.seen": "0",
 +            "herdr.title": "status", BESIDE_LABEL: "t1 down 0.93"})
 +    );
-+    let expected = Tree::split(
-+        Tree::split(pane("t1"), pane("t4"), true, 0.93),
-+        pane("t2"),
-+        false,
-+        0.3,
-+    );
++    let expected = t4_below_t1(0.93);
 +    assert_eq!(stored(&core, ONE), expected);
 +    let document = core.layout();
 +    assert_eq!(document.focus.as_deref(), Some("t3"));
@@ -2901,19 +3015,11 @@ index 0000000..92bd736
 +/// that client makes then must neither lose nor duplicate it.
 +#[tokio::test]
 +async fn the_new_pane_is_in_place_before_the_document_names_it() {
-+    let core = core();
-+    core.set_layout(json!({"schema": 1, "tabs": {
-+        key(ONE): {"root": Tree::split(pane("t1"), pane("t2"), false, 0.3)}
-+    }}));
++    let core = core_with_a_split();
 +    let mut new = terminal("t4", "one");
 +    new["labels"][BESIDE_LABEL] = json!("t1 down 0.8");
 +    core.state().terminals.push(new);
-+    let expected = Tree::split(
-+        Tree::split(pane("t1"), pane("t4"), true, 0.8),
-+        pane("t2"),
-+        false,
-+        0.3,
-+    );
++    let expected = t4_below_t1(0.8);
 +    let session = core.open(None).await.ok().unwrap();
 +    let shown = session.project(None);
 +    assert_eq!(shown.layouts[ONE].root.as_ref(), Some(&expected));
@@ -2924,10 +3030,7 @@ index 0000000..92bd736
 +
 +#[tokio::test]
 +async fn a_pane_adopted_elsewhere_meanwhile_still_ends_beside_its_target() {
-+    let core = core();
-+    core.set_layout(json!({"schema": 1, "tabs": {
-+        key(ONE): {"root": Tree::split(pane("t1"), pane("t2"), false, 0.3)}
-+    }}));
++    let core = core_with_a_split();
 +    // A client that does not know the label saves the member it lacks at the
 +    // default place.
 +    core.state().after_run = Some(Box::new(|document: &mut Value| {
@@ -3544,7 +3647,7 @@ index 2ee5186..1716d54 100644
          }))))
          .unwrap();
 diff --git a/crates/hc-tui/src/operations/mod.rs b/crates/hc-tui/src/operations/mod.rs
-index c7ece3c..c82a11e 100644
+index c7ece3c..4d99e42 100644
 --- a/crates/hc-tui/src/operations/mod.rs
 +++ b/crates/hc-tui/src/operations/mod.rs
 @@ -15,9 +15,11 @@ mod worktree_submodules;
@@ -3559,7 +3662,7 @@ index c7ece3c..c82a11e 100644
  use tokio::{sync::mpsc, task::JoinHandle};
  
  #[derive(Clone)]
-@@ -30,13 +32,20 @@ pub struct Creation {
+@@ -30,13 +32,28 @@ pub struct Creation {
      pub space_adoption: Option<crate::structure::Adoption>,
      pub order: Vec<String>,
      /// Report the spawned terminal on `Written.created` — the `pane`
@@ -3578,10 +3681,18 @@ index c7ece3c..c82a11e 100644
 +    /// Gets the new terminal's address as soon as it runs. Whatever fails
 +    /// after that, saving its place included, the caller can still name it.
 +    pub started: Option<Arc<OnceLock<String>>>,
++}
++
++impl Creation {
++    fn report_started(&self, address: &str) {
++        if let Some(started) = &self.started {
++            let _ = started.set(address.to_owned());
++        }
++    }
  }
  
  #[derive(Clone)]
-@@ -112,7 +121,8 @@ pub enum Action {
+@@ -112,7 +129,8 @@ pub enum Action {
      },
      /// Persist a workspace label in the owned document's adoptions. `key` is
      /// the workspace's pre-canonical layout key; the proposal preserves the
@@ -3642,7 +3753,7 @@ index 5f7b2d4..e48d7ca 100644
      };
      assert!(mutation.apply(&mut document).is_err());
 diff --git a/crates/hc-tui/src/operations/rpc.rs b/crates/hc-tui/src/operations/rpc.rs
-index e0e2fbe..009624a 100644
+index e0e2fbe..22bcec2 100644
 --- a/crates/hc-tui/src/operations/rpc.rs
 +++ b/crates/hc-tui/src/operations/rpc.rs
 @@ -224,7 +224,7 @@ pub(super) async fn run(
@@ -3654,17 +3765,15 @@ index e0e2fbe..009624a 100644
                  proposal.name = if name.is_empty() {
                      "workspace".to_owned()
                  } else {
-@@ -232,6 +232,9 @@ pub(super) async fn run(
+@@ -232,6 +232,7 @@ pub(super) async fn run(
                  };
              }
              let address = terminal.address.clone();
-+            if let Some(started) = &creation.started {
-+                let _ = started.set(address.clone());
-+            }
++            creation.report_started(&address);
              let cwd = terminal.cwd.clone();
              let mut edit = creation.edit.clone();
              match &mut edit.change {
-@@ -252,16 +255,16 @@ pub(super) async fn run(
+@@ -252,16 +253,16 @@ pub(super) async fn run(
                      Ok(document)
                  }
              })
@@ -3685,7 +3794,7 @@ index e0e2fbe..009624a 100644
                  && let Some(tab_name) = tab_name
                  && let (Some(raw_space), Some(raw_tab)) = (raw_space_label, raw_tab_label)
              {
-@@ -426,7 +429,11 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
+@@ -426,7 +427,11 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
  
  /// Store the place of the terminal a creation started. `edit` names it.
  fn place(document: &mut Document, creation: &Creation, edit: &Edit) -> Result<(), String> {
@@ -3699,21 +3808,59 @@ index e0e2fbe..009624a 100644
      if let Some(proposal) = &creation.space_adoption {
          document
 diff --git a/crates/hc-tui/src/operations/rpc_actions.rs b/crates/hc-tui/src/operations/rpc_actions.rs
-index b28a66e..8de055f 100644
+index b28a66e..ae34933 100644
 --- a/crates/hc-tui/src/operations/rpc_actions.rs
 +++ b/crates/hc-tui/src/operations/rpc_actions.rs
-@@ -32,6 +32,11 @@ pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcom
+@@ -5,6 +5,26 @@ use super::*;
+ use hc_proto::{client::Client, terminal::TerminalParams};
+ use serde_json::json;
+ 
++/// Name a workspace; an empty name gives it the automatic one back.
++fn rename_space(
++    document: &mut Document,
++    key: &str,
++    proposal: &crate::structure::Adoption,
++) -> Result<(), String> {
++    if proposal.name.is_empty() {
++        let workspace = edit::local_key(key).ok_or("Invalid workspace identity")?;
++        document.clear_workspace_name(proposal.machine.as_deref(), workspace);
++        return Ok(());
++    }
++    let chosen = document
++        .adoptions
++        .entry(key.to_owned())
++        .or_insert_with(|| proposal.clone());
++    chosen.name.clone_from(&proposal.name);
++    chosen.custom_label = proposal.custom_label;
++    Ok(())
++}
++
+ pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcome, String> {
+     match action {
+         Action::RenamePane {
+@@ -31,17 +51,11 @@ pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcom
+                 .map_err(|e| e.to_string())?;
              Ok(Outcome::Done)
          }
-         Action::RenameSpace { key, proposal } => update(client, |document| {
-+            if proposal.name.is_empty() {
-+                let workspace = edit::local_key(&key).ok_or("Invalid workspace identity")?;
-+                document.clear_workspace_name(proposal.machine.as_deref(), workspace);
-+                return Ok(());
-+            }
-             let chosen = document
-                 .adoptions
-                 .entry(key.clone())
+-        Action::RenameSpace { key, proposal } => update(client, |document| {
+-            let chosen = document
+-                .adoptions
+-                .entry(key.clone())
+-                .or_insert_with(|| proposal.clone());
+-            chosen.name = proposal.name.clone();
+-            chosen.custom_label = proposal.custom_label;
+-            Ok(())
+-        })
+-        .await
+-        .map(|w| Outcome::Written(Box::new(w))),
++        Action::RenameSpace { key, proposal } => {
++            update(client, |document| rename_space(document, &key, &proposal))
++                .await
++                .map(|w| Outcome::Written(Box::new(w)))
++        }
+         Action::Machine(op) => {
+             let connected = matches!(op, MachineOp::Connect { .. });
+             let (method, params) = match op {
 diff --git a/crates/hc-tui/src/operations/tests.rs b/crates/hc-tui/src/operations/tests.rs
 index 0f2cb5c..24246c1 100644
 --- a/crates/hc-tui/src/operations/tests.rs
@@ -3734,6 +3881,111 @@ index 0f2cb5c..24246c1 100644
          zoomed: false,
      })
      .apply(&mut document)
+diff --git a/crates/hc-tui/src/placement.rs b/crates/hc-tui/src/placement.rs
+index ddf91a3..0a35d02 100644
+--- a/crates/hc-tui/src/placement.rs
++++ b/crates/hc-tui/src/placement.rs
+@@ -1,7 +1,75 @@
+-//! What a layout edit is built from: facts read from one published view.
+-use crate::project::layout_key;
++//! What a layout action is built from, whoever asks for it: the running
++//! client (`App`) or a headless `hc-tui layout` command. Everything here
++//! reads one published view and its projection and returns an
++//! [`Action`](crate::operations::Action) or a part of one; nothing connects.
++mod closing;
++mod creation;
++
++pub(crate) use creation::{Place, fresh_workspace, opaque_id, program_env, raw_id, suggested_name};
++
++use crate::chrome::snapshot::ClientShellWorkspace;
++use crate::operations::{Change, Edit};
++use crate::project::{Projection, layout_key};
++use crate::structure::{Adoption, ReadOptions, Tree};
+ use hc_proto::watch::View;
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
++
++/// One consistent reading of the layout.
++#[derive(Clone, Copy)]
++pub(crate) struct LayoutRead<'a> {
++    pub view: &'a View,
++    /// `view` projected with `focused` selected.
++    pub projection: &'a Projection,
++    /// The terminal an action starts from: the focused one in the client,
++    /// the one named on the command line otherwise.
++    pub focused: Option<&'a str>,
++    pub opts: ReadOptions,
++}
++
++impl LayoutRead<'_> {
++    /// Every terminal's incarnation (`created_ms`), for an edit to tell a
++    /// replacement from the terminal a closed marker names.
++    pub(crate) fn incarnations(&self) -> BTreeMap<String, u64> {
++        incarnations(self.view)
++    }
++
++    /// An edit of the tab that holds `focused`.
++    pub(crate) fn layout_edit(&self, change: Change) -> Option<Edit> {
++        let snapshot = &self.projection.snapshot;
++        let tab = snapshot.focused_tab_id.as_ref()?;
++        let space = snapshot.focused_workspace_id.as_ref()?;
++        let machine = self.focused.and_then(crate::project::machine_of);
++        Some(Edit {
++            tab: layout_key(machine, tab),
++            space: layout_key(machine, space),
++            fallback: self.projection.layouts.get(tab)?.root.clone()?,
++            incarnations: self.incarnations(),
++            occupied: occupied_tabs(self.view),
++            change,
++        })
++    }
++
++    /// An edit that opens a new tab, built from nothing but the terminals'
++    /// incarnations: the placeholder fallback is replaced by the new tab's
++    /// layout when the edit applies, and the caller sets the tab and space.
++    fn new_tab_edit(&self, change: Change) -> Edit {
++        Edit {
++            tab: String::new(),
++            space: String::new(),
++            fallback: Tree::pane("pending-created-terminal"),
++            incarnations: self.incarnations(),
++            occupied: occupied_tabs(self.view),
++            change,
++        }
++    }
++}
++
++fn incarnations(view: &View) -> BTreeMap<String, u64> {
++    let terminals = view.inventory.terminals().iter();
++    terminals
++        .map(|(id, t)| (id.clone(), t.created_ms))
++        .collect()
++}
+ 
+ /// The layout key of every tab a terminal is labelled into.
+ pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
+@@ -15,3 +83,21 @@ pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
+         })
+         .collect()
+ }
++
++/// Where a rename of `workspace` is stored, and the adoption holding the
++/// name it has now.
++pub(crate) fn workspace_rename(
++    machine: Option<String>,
++    workspace: &ClientShellWorkspace,
++) -> (String, Adoption) {
++    let id = &workspace.workspace_id;
++    let key = layout_key(machine.as_deref(), id);
++    let proposal = Adoption {
++        machine,
++        space: raw_id(id, "space").unwrap_or_else(|| id.clone()),
++        name: workspace.label.clone(),
++        custom_label: workspace.custom_label,
++        ..Default::default()
++    };
++    (key, proposal)
++}
 diff --git a/crates/hc-tui/src/placement/closing.rs b/crates/hc-tui/src/placement/closing.rs
 new file mode 100644
 index 0000000..9354112
@@ -4175,111 +4427,6 @@ index 0000000..ae35ef9
 +        .unwrap_or("workspace")
 +        .to_owned()
 +}
-diff --git a/crates/hc-tui/src/placement/mod.rs b/crates/hc-tui/src/placement/mod.rs
-index ddf91a3..0a35d02 100644
---- a/crates/hc-tui/src/placement/mod.rs
-+++ b/crates/hc-tui/src/placement/mod.rs
-@@ -1,7 +1,75 @@
--//! What a layout edit is built from: facts read from one published view.
--use crate::project::layout_key;
-+//! What a layout action is built from, whoever asks for it: the running
-+//! client (`App`) or a headless `hc-tui layout` command. Everything here
-+//! reads one published view and its projection and returns an
-+//! [`Action`](crate::operations::Action) or a part of one; nothing connects.
-+mod closing;
-+mod creation;
-+
-+pub(crate) use creation::{Place, fresh_workspace, opaque_id, program_env, raw_id, suggested_name};
-+
-+use crate::chrome::snapshot::ClientShellWorkspace;
-+use crate::operations::{Change, Edit};
-+use crate::project::{Projection, layout_key};
-+use crate::structure::{Adoption, ReadOptions, Tree};
- use hc_proto::watch::View;
--use std::collections::BTreeSet;
-+use std::collections::{BTreeMap, BTreeSet};
-+
-+/// One consistent reading of the layout.
-+#[derive(Clone, Copy)]
-+pub(crate) struct LayoutRead<'a> {
-+    pub view: &'a View,
-+    /// `view` projected with `focused` selected.
-+    pub projection: &'a Projection,
-+    /// The terminal an action starts from: the focused one in the client,
-+    /// the one named on the command line otherwise.
-+    pub focused: Option<&'a str>,
-+    pub opts: ReadOptions,
-+}
-+
-+impl LayoutRead<'_> {
-+    /// Every terminal's incarnation (`created_ms`), for an edit to tell a
-+    /// replacement from the terminal a closed marker names.
-+    pub(crate) fn incarnations(&self) -> BTreeMap<String, u64> {
-+        incarnations(self.view)
-+    }
-+
-+    /// An edit of the tab that holds `focused`.
-+    pub(crate) fn layout_edit(&self, change: Change) -> Option<Edit> {
-+        let snapshot = &self.projection.snapshot;
-+        let tab = snapshot.focused_tab_id.as_ref()?;
-+        let space = snapshot.focused_workspace_id.as_ref()?;
-+        let machine = self.focused.and_then(crate::project::machine_of);
-+        Some(Edit {
-+            tab: layout_key(machine, tab),
-+            space: layout_key(machine, space),
-+            fallback: self.projection.layouts.get(tab)?.root.clone()?,
-+            incarnations: self.incarnations(),
-+            occupied: occupied_tabs(self.view),
-+            change,
-+        })
-+    }
-+
-+    /// An edit that opens a new tab, built from nothing but the terminals'
-+    /// incarnations: the placeholder fallback is replaced by the new tab's
-+    /// layout when the edit applies, and the caller sets the tab and space.
-+    fn new_tab_edit(&self, change: Change) -> Edit {
-+        Edit {
-+            tab: String::new(),
-+            space: String::new(),
-+            fallback: Tree::pane("pending-created-terminal"),
-+            incarnations: self.incarnations(),
-+            occupied: occupied_tabs(self.view),
-+            change,
-+        }
-+    }
-+}
-+
-+fn incarnations(view: &View) -> BTreeMap<String, u64> {
-+    let terminals = view.inventory.terminals().iter();
-+    terminals
-+        .map(|(id, t)| (id.clone(), t.created_ms))
-+        .collect()
-+}
- 
- /// The layout key of every tab a terminal is labelled into.
- pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
-@@ -15,3 +83,21 @@ pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
-         })
-         .collect()
- }
-+
-+/// Where a rename of `workspace` is stored, and the adoption holding the
-+/// name it has now.
-+pub(crate) fn workspace_rename(
-+    machine: Option<String>,
-+    workspace: &ClientShellWorkspace,
-+) -> (String, Adoption) {
-+    let id = &workspace.workspace_id;
-+    let key = layout_key(machine.as_deref(), id);
-+    let proposal = Adoption {
-+        machine,
-+        space: raw_id(id, "space").unwrap_or_else(|| id.clone()),
-+        name: workspace.label.clone(),
-+        custom_label: workspace.custom_label,
-+        ..Default::default()
-+    };
-+    (key, proposal)
-+}
 diff --git a/crates/hc-tui/src/project_snapshot.rs b/crates/hc-tui/src/project_snapshot.rs
 index 5da9c94..cdaf41d 100644
 --- a/crates/hc-tui/src/project_snapshot.rs
@@ -4556,10 +4703,10 @@ index 231e04e..243b9c7 100644
              [] => None,
 diff --git a/crates/hc-tui/tests/layout_commands.rs b/crates/hc-tui/tests/layout_commands.rs
 new file mode 100644
-index 0000000..776bccc
+index 0000000..15d8f25
 --- /dev/null
 +++ b/crates/hc-tui/tests/layout_commands.rs
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,192 @@
 +//! `hc-tui layout …` as other programs call it: the compiled binary without
 +//! a terminal, against a scratch endpoint where no core runs. A fake `hc` and
 +//! a fake `ssh` lead `PATH` and record every start.
@@ -4589,7 +4736,7 @@ index 0000000..776bccc
 +        };
 +        let root = TestDir::new_in(&parent, "hctui-lay");
 +        for dir in ["home", "bin", "run"] {
-+            fs::create_dir(root.join(dir)).unwrap();
++            fs::create_dir(root.join(dir)).expect("the test directory is new and writable");
 +        }
 +        for program in ["hc", "ssh"] {
 +            let path = root.join("bin").join(program);
@@ -4598,8 +4745,9 @@ index 0000000..776bccc
 +                "#!/bin/sh\necho \"{program} $*\" >> \"{}\"\nexit 1\n",
 +                record.display()
 +            );
-+            fs::write(&path, script).unwrap();
-+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
++            fs::write(&path, script).expect("the scratch bin directory is writable");
++            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
++                .expect("the script was just written by this user");
 +        }
 +        Self { root }
 +    }
@@ -4623,6 +4771,10 @@ index 0000000..776bccc
 +            .env("HC_SOCKET", self.socket())
 +            .stdin(Stdio::null())
 +            .current_dir(&self.root);
++        // Coverage of the binary goes where the tool that measures it says.
++        if let Some(file) = std::env::var_os("LLVM_PROFILE_FILE") {
++            command.env("LLVM_PROFILE_FILE", file);
++        }
 +        command
 +    }
 +
@@ -4635,10 +4787,14 @@ index 0000000..776bccc
 +/// The failure object: exactly one JSON line on stderr, nothing on stdout.
 +fn failure(output: &Output) -> (String, String) {
 +    assert!(output.stdout.is_empty(), "stdout: {:?}", output.stdout);
-+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
++    let stderr = String::from_utf8(output.stderr.clone()).expect("messages are UTF-8");
 +    assert_eq!(stderr.lines().count(), 1, "stderr: {stderr}");
-+    let value: serde_json::Value = serde_json::from_str(&stderr).unwrap();
-+    let text = |key: &str| value["error"][key].as_str().unwrap().to_owned();
++    let value: serde_json::Value =
++        serde_json::from_str(&stderr).expect("a failure is a JSON object");
++    let text = |key: &str| {
++        let text = value["error"][key].as_str();
++        text.expect("a failure has a kind and a message").to_owned()
++    };
 +    (text("kind"), text("message"))
 +}
 +
@@ -4745,7 +4901,7 @@ index 0000000..776bccc
 +}
 diff --git a/crates/hc-tui/tests/real_layout.rs b/crates/hc-tui/tests/real_layout.rs
 new file mode 100644
-index 0000000..1f3e42d
+index 0000000..2e657e6
 --- /dev/null
 +++ b/crates/hc-tui/tests/real_layout.rs
 @@ -0,0 +1,141 @@
@@ -4788,17 +4944,17 @@ index 0000000..1f3e42d
 +        .stdin(Stdio::null())
 +        .current_dir(&scratch.work)
 +        .output()
-+        .unwrap()
++        .expect("cargo built the binary under test")
 +}
 +
 +fn ok(scratch: &ScratchCore, args: &[&str]) -> Value {
 +    let output = layout(scratch, args);
 +    assert!(output.status.success(), "{args:?}: {output:?}");
-+    serde_json::from_slice(&output.stdout).unwrap()
++    serde_json::from_slice(&output.stdout).expect("a successful command prints one JSON object")
 +}
 +
 +fn text(value: &Value) -> &str {
-+    value.as_str().unwrap()
++    value.as_str().expect("addresses and ids are JSON strings")
 +}
 +
 +#[tokio::test]

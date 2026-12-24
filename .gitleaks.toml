@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+# A removed Rust comparison in an exported patch reads like a key.
+[[allowlists]]
+condition = "AND"
+paths = ['''nix/patches/.*\.patch$''']
+regexTarget = "line"
+regexes = ['''if &other == key \|\| w1\.placement\.z != w2\.placement\.z''']

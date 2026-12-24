@@ -23,10 +23,10 @@ index 357b61e..1bc4ce4 100644
  - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 diff --git a/crates/hc-tui/src/app/cjk_ime.rs b/crates/hc-tui/src/app/cjk_ime.rs
 new file mode 100644
-index 0000000..3ef7f41
+index 0000000..660a8b4
 --- /dev/null
 +++ b/crates/hc-tui/src/app/cjk_ime.rs
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,60 @@
 +// Derived from herdr src/ui/tab_surface.rs (`tab_surface_cursor`) (Apache-2.0).
 +//! Reveals the focused pane's hidden cursor for CJK input methods: the host
 +//! terminal opens the candidate window at its own cursor, so an agent that
@@ -44,17 +44,25 @@ index 0000000..3ef7f41
 +    /// at the program's cursor position when `[experimental]
 +    /// reveal_hidden_cursor_for_cjk_ime` covers the pane. A program without a
 +    /// cursor position gets the pane's top-left cell, so the anchor is always
-+    /// inside the pane. A pane scrolled into history keeps `wish`.
++    /// inside the pane. A pane scrolled into history keeps `wish`, and so does
++    /// one whose cursor is `suppressed` by an overlay or that has no `live` VT
++    /// to take a cursor from.
 +    pub(super) fn reveal_cursor_for_cjk_ime(
 +        &self,
 +        pane_id: &str,
 +        content: Rect,
 +        scroll: Option<ScrollMetrics>,
++        live: bool,
++        suppressed: bool,
 +        wish: CursorWish,
 +    ) -> CursorWish {
 +        let scrolled_back = scroll.is_some_and(|metrics| metrics.offset_from_bottom > 0);
 +        let reveal = &self.shell.cjk_ime;
-+        if scrolled_back || !reveal.applies_to(|| self.agent_in_pane(pane_id)) {
++        if !live
++            || suppressed
++            || scrolled_back
++            || !reveal.applies_to(|| self.agent_in_pane(pane_id))
++        {
 +            return wish;
 +        }
 +        let position = wish
@@ -80,20 +88,16 @@ index 0000000..3ef7f41
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/draw.rs b/crates/hc-tui/src/app/draw.rs
-index aefc11d..5cbc97f 100644
+index aefc11d..c8a2731 100644
 --- a/crates/hc-tui/src/app/draw.rs
 +++ b/crates/hc-tui/src/app/draw.rs
-@@ -327,7 +327,12 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+@@ -327,7 +327,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
              }
          }
          if info.is_focused {
 -            cursor = wish;
-+            // `used_cache`: only a live VT has a cursor to reveal.
-+            cursor = if used_cache && !suppressed {
-+                app.reveal_cursor_for_cjk_ime(&info.id, content, scroll, wish)
-+            } else {
-+                wish
-+            };
++            cursor = app
++                .reveal_cursor_for_cjk_ime(&info.id, content, scroll, used_cache, suppressed, wish);
          }
          if !info.id.is_empty() {
              app.hit_map.panes.push(hit);
@@ -275,18 +279,16 @@ index 5372798..8ad270b 100644
  mod default_workspace;
  mod docker_endpoint;
 diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
-index 9ee4a2a..dbf71a4 100644
+index 9ee4a2a..30271b3 100644
 --- a/crates/hc-tui/src/app/reload.rs
 +++ b/crates/hc-tui/src/app/reload.rs
-@@ -51,6 +51,11 @@ impl App {
+@@ -51,6 +51,9 @@ impl App {
          } else {
              loaded.config.experimental.register_herdr_app_terminals
          };
-+        next.cjk_ime = if invalid("experimental") {
-+            previous.cjk_ime.clone()
-+        } else {
-+            crate::config::CjkImeReveal::from_config(&loaded.config.experimental)
-+        };
++        next.cjk_ime = previous
++            .cjk_ime
++            .reloaded((!invalid("experimental")).then_some(&loaded.config.experimental));
          // Reload does not reset startup preferences or a user's current collapse state.
          next.sidebar_start_collapsed = previous.sidebar_start_collapsed;
          next.select_reporting_panes = previous.select_reporting_panes;
@@ -314,10 +316,10 @@ index 43bca3c..823521e 100644
              toast_delay_seconds: ui.toast.delay_seconds,
 diff --git a/crates/hc-tui/src/config/cjk_ime.rs b/crates/hc-tui/src/config/cjk_ime.rs
 new file mode 100644
-index 0000000..a268cce
+index 0000000..850b1e7
 --- /dev/null
 +++ b/crates/hc-tui/src/config/cjk_ime.rs
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,81 @@
 +// Derived from herdr src/config/model.rs (`ImeCursorShape`) and
 +// src/app/mod.rs (`parse_cjk_ime_agents`) (Apache-2.0).
 +//! `[experimental] reveal_hidden_cursor_for_cjk_ime` and its two companion
@@ -381,6 +383,12 @@ index 0000000..a268cce
 +            }),
 +            cursor_shape: config.cjk_ime_cursor_shape,
 +        }
++    }
++
++    /// The value after a config reload: the one `section` gives, or the running
++    /// one without a valid section.
++    pub fn reloaded(&self, section: Option<&ExperimentalConfig>) -> Self {
++        section.map_or_else(|| self.clone(), Self::from_config)
 +    }
 +
 +    /// Whether a pane reveals its cursor; `agent` names the agent in it and

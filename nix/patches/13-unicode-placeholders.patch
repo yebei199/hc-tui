@@ -1,0 +1,1265 @@
+feat(graphics): draw images placed with Unicode placeholders
+
+Claude Code shows pictures with virtual placements: it uploads the image
+and prints U+10EEEE cells that name it and its row and column. hc-tui
+skipped virtual placements, so such a picture stayed blank.
+
+hc-vt now turns the visible cells into ordinary placements, one for each
+rectangle of the image on screen in one piece, so the host side draws them
+like any other. The image keeps its aspect ratio; the host can only end a
+placement on a cell edge, so its short side is centred to the nearest one.
+
+Any program can print scattered cells, so a pane is held to 512 patches,
+and the host encoder no longer retries an unresolved image for every
+placement, scans all placements to allocate an id or clones the pane name
+per pair of placements.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 544a3bb..9893d40 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -14,6 +14,7 @@ All notable changes to hc-tui are documented here. The format follows
+ - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
+ - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
+ - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
++- Images a program places with kitty's Unicode placeholders, as Claude Code does, are now drawn instead of staying blank. They move with their text and keep their aspect ratio.
+ - One-shot popups, worker popups and persistent floating panes now draw the inline images of their program, clipped to their content area. The images go away when the popup closes or the float hides. An open popup also follows changes of the host's colors and cell size.
+ 
+ ### Changed
+diff --git a/crates/hc-tui/src/kitty_graphics/host.rs b/crates/hc-tui/src/kitty_graphics/host.rs
+index 733a181..f2b02ea 100644
+--- a/crates/hc-tui/src/kitty_graphics/host.rs
++++ b/crates/hc-tui/src/kitty_graphics/host.rs
+@@ -121,26 +121,34 @@ impl HostGraphics {
+         // Sources whose placements are all fully occluded this frame.
+         // They keep their host cache entries but defer uploads: there is
+         // nothing to draw, so new pixels are not worth the transmission.
+-        let mut shown: HashSet<ImageKey> = HashSet::new();
++        let mut shown: HashSet<Source<'_>> = HashSet::new();
+         for ((wanted, _), piece_list) in visible.iter().zip(pieces.iter()) {
+             if !piece_list.is_empty() {
+-                shown.insert(image_key(wanted));
++                shown.insert(source(wanted));
+             }
+         }
+ 
+         // Phase 2: resolve every distinct wanted source to a host asset.
+-        let mut resolved: BTreeMap<ImageKey, u32> = BTreeMap::new();
++        // A source is tried once a frame, resolved or not: a picture can have
++        // hundreds of placements and resolving one may hash all its pixels.
++        let mut resolved: BTreeMap<Source<'_>, u32> = BTreeMap::new();
++        let mut tried: HashSet<Source<'_>> = HashSet::new();
+         for (wanted, _) in &visible {
+-            let key = image_key(wanted);
+-            if resolved.contains_key(&key) {
++            let from = source(wanted);
++            if !tried.insert(from) {
+                 continue;
+             }
+-            let forbidden = equal_z_overlap_hosts(&key, &visible, &resolved);
+-            let hidden = !shown.contains(&key);
+-            if let Some(host_id) =
+-                self.resolve_source(&key, wanted, &forbidden, hidden, &mut load, out)
+-            {
+-                resolved.insert(key, host_id);
++            let forbidden = equal_z_overlap_hosts(from, &visible, &resolved);
++            let hidden = !shown.contains(&from);
++            if let Some(host_id) = self.resolve_source(
++                &image_key(wanted),
++                wanted,
++                &forbidden,
++                hidden,
++                &mut load,
++                out,
++            ) {
++                resolved.insert(from, host_id);
+             }
+         }
+ 
+@@ -149,7 +157,7 @@ impl HostGraphics {
+         let mut wanted_placements = Vec::with_capacity(visible.len());
+         let mut wanted_keys: HashMap<PlacementKey, u32> = HashMap::with_capacity(visible.len());
+         for ((wanted, clipped), pieces) in visible.iter().zip(pieces) {
+-            let Some(&host_id) = resolved.get(&image_key(wanted)) else {
++            let Some(&host_id) = resolved.get(&source(wanted)) else {
+                 continue;
+             };
+             for (index, grid_piece) in pieces.into_iter().enumerate() {
+@@ -175,6 +183,11 @@ impl HostGraphics {
+         });
+ 
+         // Phase 5 & 6: emit new or moved placements.
++        let taken: HashSet<(u32, u32)> = self
++            .placements
++            .values()
++            .map(|p| (p.host_id, p.host_placement_id))
++            .collect();
+         for (key, host_id, clipped, z) in wanted_placements {
+             if let Some(held) = self.placements.get_mut(&key) {
+                 if held.shown == (clipped, z) {
+@@ -182,7 +195,7 @@ impl HostGraphics {
+                 }
+                 encode::place(out, host_id, held.host_placement_id, z, clipped);
+                 held.shown = (clipped, z);
+-            } else if let Some(host_placement_id) = self.alloc_placement_id(host_id) {
++            } else if let Some(host_placement_id) = self.alloc_placement_id(host_id, &taken) {
+                 encode::place(out, host_id, host_placement_id, z, clipped);
+                 self.placements.insert(
+                     key,
+@@ -355,19 +368,14 @@ impl HostGraphics {
+         }
+     }
+ 
+-    fn alloc_placement_id(&mut self, host_id: u32) -> Option<u32> {
++    /// The next id free on the image. `taken` holds those in use before this
++    /// frame; the counter does not come round within one.
++    fn alloc_placement_id(&mut self, host_id: u32, taken: &HashSet<(u32, u32)>) -> Option<u32> {
++        let asset = self.assets.get_mut(&host_id)?;
+         loop {
+-            let candidate = {
+-                let asset = self.assets.get_mut(&host_id)?;
+-                asset.next_placement = asset.next_placement.wrapping_add(1).max(1);
+-                asset.next_placement
+-            };
+-            let in_use = self
+-                .placements
+-                .values()
+-                .any(|p| p.host_id == host_id && p.host_placement_id == candidate);
+-            if !in_use {
+-                return Some(candidate);
++            asset.next_placement = asset.next_placement.wrapping_add(1).max(1);
++            if !taken.contains(&(host_id, asset.next_placement)) {
++                return Some(asset.next_placement);
+             }
+         }
+     }
+@@ -451,26 +459,28 @@ impl HostGraphics {
+ /// placement overlaps `key` at the same z-index — Kitty breaks equal-z
+ /// stacking ties by image id, so overlapping sources keep distinct assets.
+ fn equal_z_overlap_hosts(
+-    key: &ImageKey,
++    key: Source<'_>,
+     visible: &[(&Wanted, Clipped)],
+-    resolved: &BTreeMap<ImageKey, u32>,
++    resolved: &BTreeMap<Source<'_>, u32>,
+ ) -> Vec<u32> {
+     let mut forbidden = Vec::new();
+-    for (w1, c1) in visible {
+-        if &image_key(w1) != key {
+-            continue;
+-        }
+-        for (w2, c2) in visible {
+-            let other = image_key(w2);
+-            if &other == key || w1.placement.z != w2.placement.z {
+-                continue;
+-            }
+-            if rects_overlap(*c1, *c2)
+-                && let Some(&host_id) = resolved.get(&other)
+-                && !forbidden.contains(&host_id)
+-            {
+-                forbidden.push(host_id);
+-            }
++    if resolved.is_empty() {
++        return forbidden;
++    }
++    let own: Vec<(i32, Clipped)> = visible
++        .iter()
++        .filter(|(wanted, _)| source(wanted) == key)
++        .map(|(wanted, clipped)| (wanted.placement.z, *clipped))
++        .collect();
++    // A resolved source is never `key` itself.
++    for (other, clipped) in visible {
++        if let Some(&host_id) = resolved.get(&source(other))
++            && !forbidden.contains(&host_id)
++            && own
++                .iter()
++                .any(|&(z, mine)| z == other.placement.z && rects_overlap(mine, *clipped))
++        {
++            forbidden.push(host_id);
+         }
+     }
+     forbidden
+@@ -488,6 +498,13 @@ fn rects_overlap(a: Clipped, b: Clipped) -> bool {
+     ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2
+ }
+ 
++/// [`ImageKey`] borrowed from the frame, for the lookups made per placement.
++type Source<'a> = (&'a str, u32);
++
++fn source(wanted: &Wanted) -> Source<'_> {
++    (&wanted.pane, wanted.image.id)
++}
++
+ fn image_key(wanted: &Wanted) -> ImageKey {
+     (wanted.pane.clone(), wanted.image.id)
+ }
+diff --git a/crates/hc-vt/src/ffi.rs b/crates/hc-vt/src/ffi.rs
+index 0926964..3c03ed2 100644
+--- a/crates/hc-vt/src/ffi.rs
++++ b/crates/hc-vt/src/ffi.rs
+@@ -123,6 +123,7 @@ pub const ROW_VIEWPORT_Y: i32 = 6;
+ pub const ROW_DATA_WRAP: i32 = 1;
+ pub const ROW_DATA_WRAP_CONTINUATION: i32 = 2;
+ pub const ROW_DATA_HYPERLINK: i32 = 5;
++pub const ROW_DATA_KITTY_VIRTUAL_PLACEHOLDER: i32 = 7;
+ 
+ // Row-cell data (GhosttyRenderStateRowCellsData).
+ pub const CELL_RAW: i32 = 1;
+@@ -438,6 +439,7 @@ unsafe extern "C" {
+         buf_len: usize,
+         out_len: *mut usize,
+     ) -> i32;
++    pub fn ghostty_grid_ref_style(ref_: *const GridRef, out_style: *mut Style) -> i32;
+     pub fn ghostty_row_get(row: Row, data: i32, out: *mut c_void) -> i32;
+     pub fn ghostty_formatter_terminal_new(
+         alloc: *const c_void,
+diff --git a/crates/hc-vt/src/ffi/kitty.rs b/crates/hc-vt/src/ffi/kitty.rs
+index bfdcda6..9095c8f 100644
+--- a/crates/hc-vt/src/ffi/kitty.rs
++++ b/crates/hc-vt/src/ffi/kitty.rs
+@@ -25,6 +25,8 @@ pub const PL_PLACEMENT_ID: i32 = 2;
+ pub const PL_IS_VIRTUAL: i32 = 3;
+ pub const PL_X_OFFSET: i32 = 4;
+ pub const PL_Y_OFFSET: i32 = 5;
++pub const PL_COLUMNS: i32 = 10;
++pub const PL_ROWS: i32 = 11;
+ pub const PL_Z: i32 = 12;
+ 
+ // GhosttyKittyGraphicsImageData.
+diff --git a/crates/hc-vt/src/graphics.rs b/crates/hc-vt/src/graphics.rs
+index 7ce4a9d..99adcb1 100644
+--- a/crates/hc-vt/src/graphics.rs
++++ b/crates/hc-vt/src/graphics.rs
+@@ -1,7 +1,7 @@
+ //! Kitty graphics as the VT stores them. libghostty-vt parses the
+ //! protocol and keeps images and placements; this module copies them out
+ //! as owned values so the client can re-emit them to the host terminal.
+-//! Virtual (Unicode placeholder) placements are not reported yet.
++//! Images shown through Unicode placeholders come from `placeholders`.
+ //!
+ //! Safety of the calls below: every handle comes from this `Vt`'s own
+ //! terminal, out-pointers point at locals, and borrowed C memory (image
+@@ -12,6 +12,7 @@ use std::ptr;
+ 
+ use crate::Error;
+ use crate::ffi;
++use crate::placeholders::Virtual;
+ use crate::vt::Vt;
+ 
+ /// Bytes of decoded image data one pane keeps (all images of one screen);
+@@ -48,7 +49,7 @@ pub struct KittyImage {
+     pub data: Vec<u8>,
+ }
+ 
+-/// A visible, non-virtual placement. Geometry is relative to the
++/// A visible placement, or a piece of a virtual one. Geometry is relative to the
+ /// viewport; `col`/`row` are negative when the placement starts above or
+ /// left of it.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -70,7 +71,7 @@ pub struct KittyPlacement {
+     pub y_offset: u32,
+ }
+ 
+-fn check(rc: i32) -> Result<(), Error> {
++pub(crate) fn check(rc: i32) -> Result<(), Error> {
+     (rc == ffi::SUCCESS).then_some(()).ok_or(Error::Ghostty(rc))
+ }
+ 
+@@ -210,11 +211,15 @@ impl Vt {
+             )
+         })?;
+         let mut out = Vec::new();
++        let mut virtuals = Vec::new();
+         while unsafe { ffi::ghostty_kitty_graphics_placement_next(iter.0) } {
+-            if let Some(placement) = self.read_placement(graphics, iter.0)? {
++            if let Some(target) = read_virtual(iter.0)? {
++                virtuals.push(target);
++            } else if let Some(placement) = self.read_placement(graphics, iter.0)? {
+                 out.push(placement);
+             }
+         }
++        out.extend(self.placeholder_placements(virtuals)?);
+         Ok(out)
+     }
+ 
+@@ -223,16 +228,7 @@ impl Vt {
+         graphics: ffi::KittyGraphics,
+         iter: ffi::PlacementIterator,
+     ) -> Result<Option<KittyPlacement>, Error> {
+-        fn get<T: Default>(iter: ffi::PlacementIterator, key: i32) -> Result<T, Error> {
+-            let mut value = T::default();
+-            check(unsafe {
+-                ffi::ghostty_kitty_graphics_placement_get(iter, key, (&raw mut value).cast())
+-            })?;
+-            Ok(value)
+-        }
+-        if get::<bool>(iter, ffi::PL_IS_VIRTUAL)? {
+-            return Ok(None);
+-        }
++        let get = placement_get::<u32>;
+         let image_id: u32 = get(iter, ffi::PL_IMAGE_ID)?;
+         let image = unsafe { ffi::ghostty_kitty_graphics_image(graphics, image_id) };
+         if image.is_null() {
+@@ -251,7 +247,7 @@ impl Vt {
+         Ok(Some(KittyPlacement {
+             image_id,
+             placement_id: get(iter, ffi::PL_PLACEMENT_ID)?,
+-            z: get(iter, ffi::PL_Z)?,
++            z: placement_get(iter, ffi::PL_Z)?,
+             col: info.viewport_col,
+             row: info.viewport_row,
+             cols: info.grid_cols,
+@@ -315,6 +311,28 @@ impl Vt {
+     }
+ }
+ 
++fn placement_get<T: Default>(iter: ffi::PlacementIterator, key: i32) -> Result<T, Error> {
++    let mut value = T::default();
++    check(unsafe {
++        ffi::ghostty_kitty_graphics_placement_get(iter, key, (&raw mut value).cast())
++    })?;
++    Ok(value)
++}
++
++/// The placement at `iter` if it is a virtual one.
++fn read_virtual(iter: ffi::PlacementIterator) -> Result<Option<Virtual>, Error> {
++    if !placement_get::<bool>(iter, ffi::PL_IS_VIRTUAL)? {
++        return Ok(None);
++    }
++    Ok(Some(Virtual {
++        image_id: placement_get(iter, ffi::PL_IMAGE_ID)?,
++        placement_id: placement_get(iter, ffi::PL_PLACEMENT_ID)?,
++        cols: placement_get(iter, ffi::PL_COLUMNS)?,
++        rows: placement_get(iter, ffi::PL_ROWS)?,
++        z: placement_get(iter, ffi::PL_Z)?,
++    }))
++}
++
+ fn image_get<T: Default>(image: ffi::KittyImage, key: i32) -> Option<T> {
+     let mut value = T::default();
+     let rc = unsafe { ffi::ghostty_kitty_graphics_image_get(image, key, (&raw mut value).cast()) };
+diff --git a/crates/hc-vt/src/lib.rs b/crates/hc-vt/src/lib.rs
+index 36e5f7c..f37ddb0 100644
+--- a/crates/hc-vt/src/lib.rs
++++ b/crates/hc-vt/src/lib.rs
+@@ -29,6 +29,7 @@ mod hooks;
+ mod hyperlinks;
+ mod key;
+ mod mouse;
++mod placeholders;
+ mod png_decode;
+ mod render;
+ mod screen_text;
+diff --git a/crates/hc-vt/src/placeholders.rs b/crates/hc-vt/src/placeholders.rs
+new file mode 100644
+index 0000000..6f5dd3f
+--- /dev/null
++++ b/crates/hc-vt/src/placeholders.rs
+@@ -0,0 +1,379 @@
++// Derived from herdr src/ghostty/mod.rs (Apache-2.0).
++//! Kitty's Unicode placeholders. A program uploads an image with a virtual
++//! placement (`U=1`, a size in cells and no position) and prints cells of
++//! U+10EEEE where the image shall appear. The foreground color names the
++//! image, the underline color the placement, and combining marks say which
++//! row and column of the placement the cell shows. The images move with the
++//! text, so multiplexers and full-screen programs such as Claude Code use it.
++//!
++//! This module turns the visible cells into ordinary placements, one for
++//! each rectangle of the image that is on screen in one piece.
++
++mod diacritics;
++#[cfg(test)]
++mod tests;
++
++use std::mem;
++
++use crate::Error;
++use crate::ffi;
++use crate::graphics::{KittyImageInfo, KittyPlacement, check};
++use crate::screen_text::{KITTY_UNICODE_PLACEHOLDER, grid_ref_graphemes};
++use crate::vt::Vt;
++
++/// Patches one pane can show. An intact picture is one patch and one cut by
++/// other text a patch or two per row, so this holds several pictures on any
++/// screen. Only scattered cells reach it, and every patch costs each frame a
++/// host command, so the rest are dropped.
++const MAX_PATCHES: usize = 512;
++
++/// A virtual placement: the grid of cells an image is scaled to.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct Virtual {
++    pub image_id: u32,
++    pub placement_id: u32,
++    /// In cells; 0 where the program left it to the image's own size.
++    pub cols: u32,
++    pub rows: u32,
++    pub z: i32,
++}
++
++/// What one placeholder cell says. Marks may be left out, which continues the
++/// cell to its left.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct Mark {
++    /// The low 24 bits of the image id.
++    image: u32,
++    image_high: Option<u32>,
++    /// 0 when the cell names no placement.
++    placement: u32,
++    row: Option<u32>,
++    col: Option<u32>,
++}
++
++/// A rectangle of cells that shows one piece of an image.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct Patch {
++    image: u32,
++    image_high: Option<u32>,
++    placement: u32,
++    /// On the viewport.
++    x: u32,
++    y: u32,
++    /// In the placement's grid.
++    col: u32,
++    row: u32,
++    width: u32,
++    height: u32,
++}
++
++impl Patch {
++    fn new(x: u32, y: u32, mark: Mark) -> Self {
++        Self {
++            image: mark.image,
++            image_high: mark.image_high,
++            placement: mark.placement,
++            x,
++            y,
++            col: mark.col.unwrap_or(0),
++            row: mark.row.unwrap_or(0),
++            width: 1,
++            height: 1,
++        }
++    }
++
++    /// Whether the next cell to the right goes on with this row of the image.
++    fn continues(&self, mark: Mark) -> bool {
++        self.image == mark.image
++            && self.placement == mark.placement
++            && mark.row.is_none_or(|row| row == self.row)
++            && mark.col.is_none_or(|col| col == self.col + self.width)
++            && (mark.image_high.is_none() || mark.image_high == self.image_high)
++    }
++
++    /// Whether `below` shows the image's next row right under this patch.
++    fn is_followed_by(&self, below: &Self) -> bool {
++        *below
++            == Self {
++                y: self.y + self.height,
++                row: self.row + self.height,
++                height: 1,
++                ..*self
++            }
++    }
++
++    fn image_id(&self) -> u32 {
++        self.image | (self.image_high.unwrap_or(0) << 24)
++    }
++
++    /// The placement this patch of `image` stands for, `None` where the grid
++    /// is blank beside the image or ends before the patch.
++    fn placement(
++        &self,
++        target: &Virtual,
++        image: KittyImageInfo,
++        cell: (u32, u32),
++    ) -> Option<KittyPlacement> {
++        let shown = Fit::new(target, (image.width, image.height), cell);
++        let x = Cut::new((self.col, self.width), shown.x, cell.0, image.width)?;
++        let y = Cut::new((self.row, self.height), shown.y, cell.1, image.height)?;
++        Some(KittyPlacement {
++            image_id: image.id,
++            placement_id: target.placement_id,
++            z: target.z,
++            col: (self.x + x.first - self.col) as i32,
++            row: (self.y + y.first - self.row) as i32,
++            cols: x.cells,
++            rows: y.cells,
++            pixel_width: x.cells * cell.0 - x.offset,
++            pixel_height: y.cells * cell.1 - y.offset,
++            source_x: x.source,
++            source_y: y.source,
++            source_width: x.source_length,
++            source_height: y.source_length,
++            x_offset: x.offset,
++            y_offset: y.offset,
++        })
++    }
++}
++
++/// A start and a length, in pixels of the grid.
++type Span = (u64, u64);
++
++/// Where the image of a virtual placement lies in its grid: scaled to fit
++/// with its aspect ratio kept, as kitty does, and centred as far as the host
++/// can place it.
++#[derive(Debug, PartialEq, Eq)]
++struct Fit {
++    x: Span,
++    y: Span,
++}
++
++impl Fit {
++    fn new(target: &Virtual, image: (u32, u32), cell: (u32, u32)) -> Self {
++        let own = |asked: u32, image: u32, cell: u32| match asked {
++            0 => image.div_ceil(cell).max(1),
++            _ => asked,
++        };
++        let cols = u64::from(own(target.cols, image.0, cell.0));
++        let rows = u64::from(own(target.rows, image.1, cell.1));
++        let (cell_width, cell_height) = (u64::from(cell.0), u64::from(cell.1));
++        let (grid_width, grid_height) = (cols * cell_width, rows * cell_height);
++        let (width, height) = (u64::from(image.0.max(1)), u64::from(image.1.max(1)));
++        if width * grid_height > height * grid_width {
++            Self {
++                x: (0, grid_width),
++                y: centred(height * grid_width, width, cell_height, rows),
++            }
++        } else {
++            Self {
++                x: centred(width * grid_height, height, cell_width, cols),
++                y: (0, grid_height),
++            }
++        }
++    }
++}
++
++/// The short side, `length / divisor` pixels in `cells` cells. A host
++/// placement takes a pixel offset where it starts but always ends on a cell
++/// edge, so it ends on the edge nearest to where centring would end it: at
++/// most half a cell off centre, at its exact size.
++fn centred(length: u64, divisor: u64, cell: u64, cells: u64) -> Span {
++    let room = cells * cell;
++    let size = ((length + divisor / 2) / divisor).clamp(1, room);
++    let end = ((room + size + cell) / (2 * cell)).clamp(size.div_ceil(cell), cells);
++    (end * cell - size, size)
++}
++
++/// One axis of a patch's piece of an image.
++#[derive(Debug, PartialEq, Eq)]
++struct Cut {
++    /// In the placement's grid.
++    first: u32,
++    cells: u32,
++    /// Pixels the image starts into the first cell.
++    offset: u32,
++    source: u32,
++    source_length: u32,
++}
++
++impl Cut {
++    /// The part of the `patch` of cells that the image `shown` covers, with
++    /// the pixels of its `size` long side that belong there.
++    fn new(patch: (u32, u32), shown: Span, cell: u32, size: u32) -> Option<Self> {
++        let cell = u64::from(cell);
++        let start = (u64::from(patch.0) * cell).max(shown.0);
++        let end = (u64::from(patch.0 + patch.1) * cell).min(shown.0 + shown.1);
++        if start >= end {
++            return None;
++        }
++        let pixel = |at: u64| ((at - shown.0) * u64::from(size) / shown.1) as u32;
++        let source = pixel(start).min(size.saturating_sub(1));
++        Some(Self {
++            first: (start / cell) as u32,
++            cells: (end.div_ceil(cell) - start / cell) as u32,
++            offset: (start % cell) as u32,
++            source,
++            source_length: (pixel(end) - source).max(1),
++        })
++    }
++}
++
++/// Joins the patches of one viewport row to those above that they go on from,
++/// up to `MAX_PATCHES`.
++fn stack(patches: &mut Vec<Patch>, above: &mut Vec<usize>, row: Vec<Patch>) {
++    let mut current = Vec::with_capacity(row.len());
++    for patch in row {
++        let grown = above
++            .iter()
++            .copied()
++            .find(|&at| patches[at].is_followed_by(&patch));
++        match grown {
++            Some(at) => {
++                patches[at].height += 1;
++                current.push(at);
++            }
++            None if patches.len() < MAX_PATCHES => {
++                current.push(patches.len());
++                patches.push(patch);
++            }
++            None => {}
++        }
++    }
++    *above = current;
++}
++
++/// Orders an image's virtual placements as a cell without a placement id
++/// chooses among them: the smallest id the program gave, then an unnamed one.
++/// The C interface does not say which ids are the library's own. Those count
++/// from 0, so only the first is told apart: a later one passes for a given id,
++/// here and when a cell names that number.
++fn preference(virtual_: &Virtual) -> (u32, bool, u32) {
++    let id = virtual_.placement_id;
++    (virtual_.image_id, id == 0, id)
++}
++
++/// The virtual placement a patch shows, among `virtuals` sorted by
++/// `preference`.
++fn target<'a>(virtuals: &'a [Virtual], patch: &Patch) -> Option<&'a Virtual> {
++    let image = patch.image_id();
++    let at = match patch.placement {
++        0 => virtuals.partition_point(|virtual_| virtual_.image_id < image),
++        named => virtuals
++            .binary_search_by_key(&(image, false, named), preference)
++            .ok()?,
++    };
++    virtuals
++        .get(at)
++        .filter(|virtual_| virtual_.image_id == image)
++}
++
++impl Vt {
++    /// The visible pieces of `virtuals` as ordinary placements.
++    pub(crate) fn placeholder_placements(
++        &self,
++        mut virtuals: Vec<Virtual>,
++    ) -> Result<Vec<KittyPlacement>, Error> {
++        if virtuals.is_empty() {
++            return Ok(Vec::new());
++        }
++        let (cols, rows) = self.size()?;
++        virtuals.sort_by_key(preference);
++        let mut patches = Vec::new();
++        let mut above = Vec::new();
++        for y in 0..rows {
++            let mut row = self.placeholder_row(y, cols)?;
++            // Cells of no known image must not use up the patches.
++            row.retain(|patch| target(&virtuals, patch).is_some());
++            stack(&mut patches, &mut above, row);
++        }
++        Ok(patches
++            .iter()
++            .filter_map(|patch| {
++                let image = self.kitty_image_info(patch.image_id())?;
++                patch.placement(target(&virtuals, patch)?, image, self.cell_px())
++            })
++            .collect())
++    }
++
++    /// The placeholder patches of one viewport row, each one row high.
++    fn placeholder_row(&self, y: u16, cols: u16) -> Result<Vec<Patch>, Error> {
++        let mut cell = self.grid_ref(ffi::Point {
++            tag: ffi::POINT_TAG_VIEWPORT,
++            value: ffi::PointValue {
++                coordinate: ffi::PointCoordinate {
++                    x: 0,
++                    y: u32::from(y),
++                },
++            },
++        })?;
++        let mut patches = Vec::<Patch>::new();
++        if !has_placeholders(&cell)? {
++            return Ok(patches);
++        }
++        let mut open = false;
++        for x in 0..cols {
++            cell.x = x;
++            let mark = read_mark(&cell)?;
++            match (mark, patches.last_mut().filter(|_| open)) {
++                (Some(mark), Some(patch)) if patch.continues(mark) => patch.width += 1,
++                (Some(mark), _) => {
++                    patches.push(Patch::new(u32::from(x), u32::from(y), mark));
++                }
++                (None, _) => {}
++            }
++            open = mark.is_some();
++        }
++        Ok(patches)
++    }
++}
++
++/// The library marks the rows that hold placeholders, so the others cost one
++/// lookup.
++fn has_placeholders(cell: &ffi::GridRef) -> Result<bool, Error> {
++    let mut row: ffi::Row = 0;
++    let mut found = false;
++    check(unsafe { ffi::ghostty_grid_ref_row(cell, &mut row) })?;
++    check(unsafe {
++        ffi::ghostty_row_get(
++            row,
++            ffi::ROW_DATA_KITTY_VIRTUAL_PLACEHOLDER,
++            (&raw mut found).cast(),
++        )
++    })?;
++    Ok(found)
++}
++
++fn read_mark(cell: &ffi::GridRef) -> Result<Option<Mark>, Error> {
++    let text = grid_ref_graphemes(cell)?;
++    let Some((&KITTY_UNICODE_PLACEHOLDER, marks)) = text.split_first() else {
++        return Ok(None);
++    };
++    let mut style = ffi::Style {
++        size: mem::size_of::<ffi::Style>(),
++        // SAFETY: `Style` is plain data; zero is a valid value of every field.
++        ..unsafe { mem::zeroed() }
++    };
++    check(unsafe { ffi::ghostty_grid_ref_style(cell, &mut style) })?;
++    let number = |at: usize| marks.get(at).and_then(|&mark| diacritics::number(mark));
++    Ok(Some(Mark {
++        image: color_id(style.fg_color),
++        image_high: number(2).filter(|high| *high <= u32::from(u8::MAX)),
++        placement: color_id(style.underline_color),
++        row: number(0),
++        col: number(1),
++    }))
++}
++
++/// The id a color stands for: a palette index or the 24 bits of an RGB color.
++fn color_id(color: ffi::StyleColor) -> u32 {
++    // SAFETY: the tag says which member of the union the library wrote.
++    match color.tag {
++        ffi::COLOR_PALETTE => u32::from(unsafe { color.value.palette }),
++        ffi::COLOR_RGB => {
++            let rgb = unsafe { color.value.rgb };
++            u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b])
++        }
++        _ => 0,
++    }
++}
+diff --git a/crates/hc-vt/src/placeholders/diacritics.rs b/crates/hc-vt/src/placeholders/diacritics.rs
+new file mode 100644
+index 0000000..3b5aec9
+--- /dev/null
++++ b/crates/hc-vt/src/placeholders/diacritics.rs
+@@ -0,0 +1,38 @@
++//! The combining marks that number rows and columns: the n-th mark is n.
++//! From kitty's `rowcolumn-diacritics.txt`.
++
++/// The number a combining mark stands for.
++pub(super) fn number(mark: u32) -> Option<u32> {
++    MARKS.binary_search(&mark).ok().map(|at| at as u32)
++}
++
++#[rustfmt::skip]
++pub(super) const MARKS: [u32; 297] = [
++    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A, 0x034B,
++    0x034C, 0x0350, 0x0351, 0x0352, 0x0357, 0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367,
++    0x0368, 0x0369, 0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F, 0x0483, 0x0484, 0x0485,
++    0x0486, 0x0487, 0x0592, 0x0593, 0x0594, 0x0595, 0x0597, 0x0598, 0x0599, 0x059C, 0x059D,
++    0x059E, 0x059F, 0x05A0, 0x05A1, 0x05A8, 0x05A9, 0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610,
++    0x0611, 0x0612, 0x0613, 0x0614, 0x0615, 0x0616, 0x0617, 0x0657, 0x0658, 0x0659, 0x065A,
++    0x065B, 0x065D, 0x065E, 0x06D6, 0x06D7, 0x06D8, 0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF,
++    0x06E0, 0x06E1, 0x06E2, 0x06E4, 0x06E7, 0x06E8, 0x06EB, 0x06EC, 0x0730, 0x0732, 0x0733,
++    0x0735, 0x0736, 0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743, 0x0745, 0x0747, 0x0749,
++    0x074A, 0x07EB, 0x07EC, 0x07ED, 0x07EE, 0x07EF, 0x07F0, 0x07F1, 0x07F3, 0x0816, 0x0817,
++    0x0818, 0x0819, 0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822, 0x0823,
++    0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C, 0x082D, 0x0951, 0x0953, 0x0954,
++    0x0F82, 0x0F83, 0x0F86, 0x0F87, 0x135D, 0x135E, 0x135F, 0x17DD, 0x193A, 0x1A17, 0x1A75,
++    0x1A76, 0x1A77, 0x1A78, 0x1A79, 0x1A7A, 0x1A7B, 0x1A7C, 0x1B6B, 0x1B6D, 0x1B6E, 0x1B6F,
++    0x1B70, 0x1B71, 0x1B72, 0x1B73, 0x1CD0, 0x1CD1, 0x1CD2, 0x1CDA, 0x1CDB, 0x1CE0, 0x1DC0,
++    0x1DC1, 0x1DC3, 0x1DC4, 0x1DC5, 0x1DC6, 0x1DC7, 0x1DC8, 0x1DC9, 0x1DCB, 0x1DCC, 0x1DD1,
++    0x1DD2, 0x1DD3, 0x1DD4, 0x1DD5, 0x1DD6, 0x1DD7, 0x1DD8, 0x1DD9, 0x1DDA, 0x1DDB, 0x1DDC,
++    0x1DDD, 0x1DDE, 0x1DDF, 0x1DE0, 0x1DE1, 0x1DE2, 0x1DE3, 0x1DE4, 0x1DE5, 0x1DE6, 0x1DFE,
++    0x20D0, 0x20D1, 0x20D4, 0x20D5, 0x20D6, 0x20D7, 0x20DB, 0x20DC, 0x20E1, 0x20E7, 0x20E9,
++    0x20F0, 0x2CEF, 0x2CF0, 0x2CF1, 0x2DE0, 0x2DE1, 0x2DE2, 0x2DE3, 0x2DE4, 0x2DE5, 0x2DE6,
++    0x2DE7, 0x2DE8, 0x2DE9, 0x2DEA, 0x2DEB, 0x2DEC, 0x2DED, 0x2DEE, 0x2DEF, 0x2DF0, 0x2DF1,
++    0x2DF2, 0x2DF3, 0x2DF4, 0x2DF5, 0x2DF6, 0x2DF7, 0x2DF8, 0x2DF9, 0x2DFA, 0x2DFB, 0x2DFC,
++    0x2DFD, 0x2DFE, 0x2DFF, 0xA66F, 0xA67C, 0xA67D, 0xA6F0, 0xA6F1, 0xA8E0, 0xA8E1, 0xA8E2,
++    0xA8E3, 0xA8E4, 0xA8E5, 0xA8E6, 0xA8E7, 0xA8E8, 0xA8E9, 0xA8EA, 0xA8EB, 0xA8EC, 0xA8ED,
++    0xA8EE, 0xA8EF, 0xA8F0, 0xA8F1, 0xAAB0, 0xAAB2, 0xAAB3, 0xAAB7, 0xAAB8, 0xAABE, 0xAABF,
++    0xAAC1, 0xFE20, 0xFE21, 0xFE22, 0xFE23, 0xFE24, 0xFE25, 0xFE26, 0x10A0F, 0x10A38, 0x1D185,
++    0x1D186, 0x1D187, 0x1D188, 0x1D189, 0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242, 0x1D243, 0x1D244,
++];
+diff --git a/crates/hc-vt/src/placeholders/tests.rs b/crates/hc-vt/src/placeholders/tests.rs
+new file mode 100644
+index 0000000..61d6183
+--- /dev/null
++++ b/crates/hc-vt/src/placeholders/tests.rs
+@@ -0,0 +1,182 @@
++use super::*;
++
++const CELL: (u32, u32) = (10, 20);
++
++fn target(cols: u32, rows: u32) -> Virtual {
++    Virtual {
++        image_id: 7,
++        placement_id: 0,
++        cols,
++        rows,
++        z: 0,
++    }
++}
++
++fn patch(x: u32, y: u32, col: u32, row: u32, width: u32) -> Patch {
++    Patch {
++        image: 7,
++        image_high: None,
++        placement: 0,
++        x,
++        y,
++        col,
++        row,
++        width,
++        height: 1,
++    }
++}
++
++fn fit(target: &Virtual, image: (u32, u32)) -> (Span, Span) {
++    let fit = Fit::new(target, image, CELL);
++    (fit.x, fit.y)
++}
++
++#[test]
++fn an_image_keeps_its_aspect_ratio_and_is_centred() {
++    // 10 by 5 cells are 100 by 100 pixels.
++    let square = target(10, 5);
++    assert_eq!(fit(&square, (300, 300)), ((0, 100), (0, 100)));
++    assert_eq!(fit(&square, (300, 60)), ((0, 100), (40, 20)));
++    assert_eq!(fit(&square, (60, 300)), ((40, 20), (0, 100)));
++    assert_eq!(
++        fit(&square, (5000, 1)),
++        ((0, 100), (59, 1)),
++        "never vanishes"
++    );
++    // A cell and a half of height in two rows stays that, not two cells.
++    assert_eq!(fit(&target(10, 2), (100, 30)), ((0, 100), (10, 30)));
++    // A picture of the grid's own shape fills it.
++    assert_eq!(fit(&target(120, 29), (2400, 1160)), ((0, 1200), (0, 580)));
++}
++
++#[test]
++fn a_placement_without_a_size_takes_the_images_own() {
++    // A grid of 10 by 3 cells; 95 by 41 scaled to its width is 43 pixels high.
++    assert_eq!(fit(&target(0, 0), (95, 41)), ((0, 100), (17, 43)));
++    assert_eq!(fit(&target(0, 0), (1, 1)), ((0, 10), (10, 10)));
++}
++
++#[test]
++fn a_cell_that_names_no_placement_takes_the_smallest_given_id() {
++    let named = |image_id, placement_id| Virtual {
++        image_id,
++        placement_id,
++        ..target(4, 2)
++    };
++    let chosen = |virtuals: &[Virtual], placement| {
++        let mut sorted = virtuals.to_vec();
++        sorted.sort_by_key(preference);
++        let patch = Patch {
++            placement,
++            ..patch(0, 0, 0, 0, 1)
++        };
++        super::target(&sorted, &patch).map(|found| found.placement_id)
++    };
++    let mut virtuals = vec![named(8, 1), named(7, 3), named(7, 0), named(7, 2)];
++    for _ in 0..virtuals.len() {
++        virtuals.rotate_left(1);
++        assert_eq!(chosen(&virtuals, 0), Some(2));
++        assert_eq!(chosen(&virtuals, 3), Some(3));
++        assert_eq!(chosen(&virtuals, 9), None);
++    }
++    assert_eq!(chosen(&[named(7, 0)], 0), Some(0), "only an unnamed one");
++    assert_eq!(chosen(&[named(8, 1)], 0), None);
++}
++
++#[test]
++fn neighbouring_pieces_cover_every_pixel_once() {
++    for (cells, size) in [(3, 100), (7, 1017), (20, 13)] {
++        let mut next = 0;
++        for at in 0..cells {
++            let cut = Cut::new((at, 1), (0, u64::from(cells) * 10), 10, size).unwrap();
++            assert_eq!((cut.first, cut.cells, cut.offset), (at, 1, 0));
++            if size >= cells {
++                assert_eq!(cut.source, next, "{cells} cells, {size} pixels");
++            }
++            next = cut.source + cut.source_length;
++        }
++        assert_eq!(next, size);
++    }
++}
++
++#[test]
++fn a_piece_beside_the_image_or_past_its_grid_shows_nothing() {
++    // The image is pixels 25 to 60 of cells 10 pixels wide.
++    assert_eq!(Cut::new((0, 2), (25, 35), 10, 70), None);
++    assert_eq!(Cut::new((6, 1), (25, 35), 10, 70), None);
++    let cut = Cut {
++        first: 2,
++        cells: 2,
++        offset: 5,
++        source: 0,
++        source_length: 30,
++    };
++    assert_eq!(Cut::new((1, 3), (25, 35), 10, 70), Some(cut));
++}
++
++#[test]
++fn rows_join_only_when_the_image_goes_on_right_below() {
++    let mut patches = Vec::new();
++    let mut above = Vec::new();
++    let rows = [
++        vec![patch(2, 0, 0, 0, 4), patch(10, 0, 0, 0, 4)],
++        vec![patch(2, 1, 0, 1, 4), patch(10, 1, 0, 2, 4)],
++        vec![patch(2, 2, 0, 2, 3)],
++        vec![],
++        vec![patch(2, 4, 0, 3, 3)],
++    ];
++    for row in rows {
++        stack(&mut patches, &mut above, row);
++    }
++    let joined = Patch {
++        height: 2,
++        ..patch(2, 0, 0, 0, 4)
++    };
++    assert_eq!(
++        patches,
++        [
++            joined,
++            patch(10, 0, 0, 0, 4),
++            patch(10, 1, 0, 2, 4),
++            patch(2, 2, 0, 2, 3),
++            patch(2, 4, 0, 3, 3),
++        ]
++    );
++}
++
++#[test]
++fn patches_past_the_limit_are_dropped_and_kept_ones_still_grow() {
++    let mut patches = Vec::new();
++    let mut above = Vec::new();
++    // Two columns short of the limit after the first row.
++    let lone = |y| move |x| patch(x * 2, y, 0, 0, 1);
++    let first: Vec<_> = (0..MAX_PATCHES as u32 - 2).map(lone(0)).collect();
++    stack(&mut patches, &mut above, first);
++    stack(&mut patches, &mut above, (0..5).map(lone(3)).collect());
++    assert_eq!(patches.len(), MAX_PATCHES);
++    let below = |at: &Patch| Patch {
++        y: at.y + 1,
++        row: 1,
++        ..*at
++    };
++    let next: Vec<_> = patches[MAX_PATCHES - 2..].iter().map(below).collect();
++    stack(&mut patches, &mut above, next);
++    assert_eq!(patches.len(), MAX_PATCHES);
++    assert_eq!(patches[MAX_PATCHES - 1].height, 2);
++}
++
++#[test]
++fn the_marks_are_ghosttys() {
++    let source = include_str!("../../../../vendor/ghostty/src/terminal/kitty/graphics_unicode.zig");
++    let table = source.split_once("const diacritics").unwrap().1;
++    let table = table.split_once("};").unwrap().0;
++    let vendored: Vec<u32> = table
++        .lines()
++        .filter_map(|line| line.trim().strip_prefix("0x")?.strip_suffix(','))
++        .map(|hex| u32::from_str_radix(hex, 16).unwrap())
++        .collect();
++    assert_eq!(diacritics::MARKS.as_slice(), vendored);
++    assert_eq!(diacritics::number(0x0305), Some(0));
++    assert_eq!(diacritics::number(0x1D244), Some(296));
++    assert_eq!(diacritics::number(u32::from(b'a')), None);
++}
+diff --git a/crates/hc-vt/src/render.rs b/crates/hc-vt/src/render.rs
+index 4c4cb72..48aae1e 100644
+--- a/crates/hc-vt/src/render.rs
++++ b/crates/hc-vt/src/render.rs
+@@ -5,6 +5,7 @@ use crate::data::{
+     Cell, Colors, Cursor, Dirty, Frame, Row, Underline, Wide, cell_color, style_color,
+ };
+ use crate::ffi;
++use crate::screen_text::KITTY_UNICODE_PLACEHOLDER;
+ use crate::vt::{Error, Vt};
+ 
+ impl Vt {
+@@ -306,7 +307,7 @@ impl Vt {
+             )
+         };
+         Ok(Cell {
+-            text: self.grapheme()?,
++            text: self.grapheme().map(without_placeholder)?,
+             wide: match wide {
+                 ffi::WIDE_WIDE => Wide::Wide,
+                 ffi::WIDE_SPACER_TAIL => Wide::SpacerTail,
+@@ -387,6 +388,15 @@ impl Vt {
+     }
+ }
+ 
++/// A placeholder cell is where an image appears; its text is not for reading.
++fn without_placeholder(text: String) -> String {
++    let is_placeholder = |first| u32::from(first) == KITTY_UNICODE_PLACEHOLDER;
++    if text.starts_with(is_placeholder) {
++        return String::new();
++    }
++    text
++}
++
+ fn zeroed<T>() -> T {
+     // SAFETY: only ever used for the C sized structs in this file, whose
+     // fields are all plain data — zero is a valid bit pattern, and `size`
+diff --git a/crates/hc-vt/src/screen_text.rs b/crates/hc-vt/src/screen_text.rs
+index 2aed4e0..12690bb 100644
+--- a/crates/hc-vt/src/screen_text.rs
++++ b/crates/hc-vt/src/screen_text.rs
+@@ -15,8 +15,8 @@ use crate::data::Wide;
+ use crate::ffi;
+ use crate::vt::{Error, Vt};
+ 
+-/// The codepoint libghostty-vt writes into cells that hold a kitty image
+-/// placement placeholder — rendered text treats it as blank.
++/// The codepoint a program prints where a kitty image with a virtual
++/// placement shall appear — rendered text treats it as blank.
+ pub const KITTY_UNICODE_PLACEHOLDER: u32 = 0x10EEEE;
+ 
+ /// One screen row's cell text with its soft-wrap metadata.
+@@ -102,7 +102,7 @@ impl Vt {
+         Ok(rows)
+     }
+ 
+-    fn grid_ref(&self, point: ffi::Point) -> Result<ffi::GridRef, Error> {
++    pub(crate) fn grid_ref(&self, point: ffi::Point) -> Result<ffi::GridRef, Error> {
+         let mut grid_ref = ffi::GridRef {
+             size: mem::size_of::<ffi::GridRef>(),
+             ..Default::default()
+@@ -118,7 +118,7 @@ impl Vt {
+     }
+ }
+ 
+-fn grid_ref_graphemes(grid_ref: &ffi::GridRef) -> Result<Vec<u32>, Error> {
++pub(crate) fn grid_ref_graphemes(grid_ref: &ffi::GridRef) -> Result<Vec<u32>, Error> {
+     let mut required = 0usize;
+     let result =
+         unsafe { ffi::ghostty_grid_ref_graphemes(grid_ref, ptr::null_mut(), 0, &mut required) };
+diff --git a/crates/hc-vt/tests/graphics_placeholders.rs b/crates/hc-vt/tests/graphics_placeholders.rs
+new file mode 100644
+index 0000000..2556f62
+--- /dev/null
++++ b/crates/hc-vt/tests/graphics_placeholders.rs
+@@ -0,0 +1,165 @@
++//! Images shown through kitty's Unicode placeholders: a virtual placement
++//! plus cells of U+10EEEE that name the image and its row and column.
++
++use hc_vt::{KittyPlacement, Vt};
++
++/// 2x2 RGBA pixels, base64 computed outside the code under test.
++const RGBA_2X2_B64: &str = "/wAA/wD/AP8AAP///////w==";
++/// The first marks of kitty's table: 0, 1, 2, 3, 4, 5.
++const MARKS: [char; 6] = [
++    '\u{0305}', '\u{030D}', '\u{030E}', '\u{0310}', '\u{0312}', '\u{033D}',
++];
++
++/// 20x8 cells of 10x20 pixels with the image uploaded for 4x2 cells, which
++/// are 40 by 40 pixels: the square image fills them.
++fn vt(control: &str) -> Vt {
++    let mut vt = Vt::new(20, 8, 1000);
++    vt.set_cell_px(10, 20);
++    vt.enable_kitty_graphics().expect("graphics");
++    let upload = format!("\x1b_Ga=T,U=1,f=32,s=2,v=2,q=2,{control};{RGBA_2X2_B64}\x1b\\");
++    vt.feed(upload.as_bytes());
++    vt
++}
++
++fn cell(row: usize, col: usize) -> String {
++    format!("\u{10EEEE}{}{}", MARKS[row], MARKS[col])
++}
++
++/// Rows `rows` of the image, each four cells wide, at 1-based `(y, x)`.
++fn print(vt: &mut Vt, (y, x): (usize, usize), rows: std::ops::Range<usize>, color: &str) {
++    for (line, row) in rows.enumerate() {
++        let cells: String = (0..4).map(|col| cell(row, col)).collect();
++        vt.feed(format!("\x1b[{};{x}H\x1b[{color}m{cells}\x1b[0m", y + line).as_bytes());
++    }
++}
++
++fn place(p: &KittyPlacement) -> [i64; 8] {
++    [
++        p.col.into(),
++        p.row.into(),
++        p.cols.into(),
++        p.rows.into(),
++        p.source_x.into(),
++        p.source_y.into(),
++        p.source_width.into(),
++        p.source_height.into(),
++    ]
++}
++
++fn places(vt: &Vt) -> Vec<[i64; 8]> {
++    let placements = vt.kitty_placements().expect("placements");
++    placements.iter().map(place).collect()
++}
++
++#[test]
++fn placeholder_cells_become_one_placement_and_blank_text() {
++    let mut vt = vt("i=7,c=4,r=2");
++    assert!(places(&vt).is_empty(), "nothing before the cells");
++    print(&mut vt, (3, 5), 0..2, "38;5;7");
++    assert_eq!(places(&vt), [[4, 2, 4, 2, 0, 0, 2, 2]]);
++    let placement = &vt.kitty_placements().unwrap()[0];
++    assert_eq!(placement.image_id, 7);
++    assert_eq!((placement.pixel_width, placement.pixel_height), (40, 40));
++
++    let frame = vt.frame(0).unwrap();
++    let shown: String = frame
++        .rows
++        .iter()
++        .flat_map(|row| &row.cells)
++        .map(|c| c.text.as_str())
++        .collect();
++    assert!(!shown.contains('\u{10EEEE}'), "{shown:?}");
++}
++
++#[test]
++fn an_image_that_does_not_fill_its_rows_keeps_its_shape() {
++    // 4 by 1 cells are 40 by 20 pixels, the square image 20 by 20: two cells.
++    // 4 by 3 cells are 40 by 60: it is 40 by 40, and of the two edges as near to
++    // centred it ends on the lower one.
++    let mut vt = vt("i=7,c=4,r=3");
++    print(&mut vt, (1, 1), 0..3, "38;5;7");
++    let placements = vt.kitty_placements().unwrap();
++    assert_eq!(placements.len(), 1);
++    let p = &placements[0];
++    assert_eq!(place(p), [0, 1, 4, 2, 0, 0, 2, 2]);
++    assert_eq!((p.pixel_width, p.pixel_height, p.y_offset), (40, 40, 0));
++}
++
++#[test]
++fn scattered_cells_give_a_bounded_number_of_placements() {
++    let mut vt = Vt::new(200, 50, 0);
++    vt.set_cell_px(10, 20);
++    vt.enable_kitty_graphics().unwrap();
++    vt.feed(format!("\x1b_Ga=T,U=1,f=32,s=2,v=2,q=2,i=7,c=4,r=2;{RGBA_2X2_B64}\x1b\\").as_bytes());
++    let cells = cell(0, 0).repeat(200 * 50);
++    vt.feed(format!("\x1b[38;5;7m{cells}").as_bytes());
++    assert_eq!(vt.kitty_placements().unwrap().len(), 512);
++}
++
++#[test]
++fn a_24_bit_color_and_the_third_mark_name_the_image() {
++    // 0x02_D9AA97: the low bits as a color, the high byte as a mark.
++    let mut vt = vt("i=47819415,c=4,r=2");
++    let cells: String = (0..4)
++        .map(|col| cell(0, col) + &MARKS[2].to_string())
++        .collect();
++    vt.feed(format!("\x1b[38;2;217;170;151m{cells}").as_bytes());
++    assert_eq!(places(&vt), [[0, 0, 4, 1, 0, 0, 2, 1]]);
++}
++
++#[test]
++fn cells_without_marks_continue_the_one_before() {
++    let mut vt = vt("i=7,c=4,r=2");
++    let row = cell(1, 0) + &"\u{10EEEE}".repeat(3);
++    vt.feed(format!("\x1b[38;5;7m{row}").as_bytes());
++    assert_eq!(places(&vt), [[0, 0, 4, 1, 0, 1, 2, 1]]);
++}
++
++#[test]
++fn the_image_follows_its_cells() {
++    let mut vt = vt("i=7,c=4,r=2");
++    print(&mut vt, (7, 1), 0..2, "38;5;7");
++    assert_eq!(places(&vt), [[0, 6, 4, 2, 0, 0, 2, 2]]);
++    // One line up, then half of it into the scrollback, then back into view.
++    vt.feed(b"\x1b[8;1H\n");
++    assert_eq!(places(&vt), [[0, 5, 4, 2, 0, 0, 2, 2]]);
++    vt.feed(b"\n\n\n\n\n\n");
++    assert_eq!(places(&vt), [[0, 0, 4, 1, 0, 1, 2, 1]]);
++    vt.scroll_delta(-1);
++    assert_eq!(places(&vt), [[0, 0, 4, 2, 0, 0, 2, 2]]);
++    // Written over, it is gone, and the rest stays in pieces.
++    vt.feed(b"\x1b[2J");
++    vt.scroll_delta(100);
++    assert!(places(&vt).is_empty());
++    print(&mut vt, (1, 1), 0..2, "38;5;7");
++    vt.feed(b"\x1b[1;2Hxx");
++    assert_eq!(
++        places(&vt),
++        [
++            [0, 0, 1, 1, 0, 0, 1, 1],
++            [3, 0, 1, 1, 1, 0, 1, 1],
++            [0, 1, 4, 1, 0, 1, 2, 1],
++        ]
++    );
++}
++
++#[test]
++fn the_underline_color_picks_one_of_two_placements() {
++    let mut vt = vt("i=7,p=1,c=4,r=2");
++    vt.feed(b"\x1b_Ga=p,U=1,i=7,p=2,c=4,r=1,q=2\x1b\\");
++    // Placement 2 is 40 by 20 pixels: the square image is 20 wide, centred.
++    print(&mut vt, (1, 1), 0..1, "38;5;7;58;5;2");
++    let placements = vt.kitty_placements().unwrap();
++    assert_eq!(placements.len(), 1);
++    assert_eq!(placements[0].placement_id, 2);
++    assert_eq!(place(&placements[0]), [1, 0, 2, 1, 0, 0, 2, 2]);
++}
++
++#[test]
++fn placeholders_of_an_unknown_image_or_without_a_virtual_placement_show_nothing() {
++    let mut vt = vt("i=7,c=4,r=2");
++    print(&mut vt, (1, 1), 0..2, "38;5;8");
++    assert!(places(&vt).is_empty());
++    vt.feed(format!("\x1b_Ga=t,f=32,s=2,v=2,i=8,q=2;{RGBA_2X2_B64}\x1b\\").as_bytes());
++    assert!(places(&vt).is_empty());
++}
+diff --git a/docs/parity.md b/docs/parity.md
+index d843888..726999c 100644
+--- a/docs/parity.md
++++ b/docs/parity.md
+@@ -590,7 +590,8 @@ Everything else on the compared surfaces still diffs normally.
+   user explicitly set `kitty_graphics = true`. Setting `kitty_graphics = false` disables inline images even on capable
+   hosts. Everything painted over the pane surface occludes the images behind it — popups, floating panes, menus, modals,
+   notices, the mode bar and the copy-mode marks — by cropping each placement at cell boundaries, the same rule as
+-  herdr; only Unicode placeholder cells and per-client history remain open from the parity plan. It does not set
++  herdr. Images placed with Unicode placeholder cells are drawn, fitted to their grid as far as the host's placement
++  commands allow (see runtime); per-client history remains open from the parity plan. It does not set
+   `TERM_PROGRAM` for panes, which `hc` owns. Without host support or with `kitty_graphics = false`, a pane's VT stores
+   no images and answers image queries as unsupported. See [runtime](runtime.md#inline-images-kitty-graphics).
+ 
+diff --git a/docs/requirements.md b/docs/requirements.md
+index c5d167e..ddafa3f 100644
+--- a/docs/requirements.md
++++ b/docs/requirements.md
+@@ -190,5 +190,5 @@ Unofficial. Not affiliated with or endorsed by the Herdr project.
+ - herdr mods and plugins, and the file panel.
+ - Writing the herdr-app document.
+ - Inline images (kitty graphics) beyond the first version, which needs a host terminal that supports them:
+-  Unicode-placeholder images, and hosts without shared-file transport. See [runtime](runtime.md#inline-images-kitty-graphics).
++  and hosts without shared-file transport. See [runtime](runtime.md#inline-images-kitty-graphics).
+ - Windows.
+diff --git a/docs/runtime.md b/docs/runtime.md
+index 3a9d691..da308e0 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -245,6 +245,11 @@ How it works:
+   keeping the images, so a full-screen app's pictures survive a tab switch, whether the app entered the alternate
+   screen with `?1049h`, `?1047h` or `?47h`. After the replay, modes 47 and 1047 are off and 1049 is on exactly when
+   the alternate screen shows, as the core's replay means. An erase the program sends itself still clears its images.
++- A program may place a picture with Unicode placeholders, as Claude Code does: it uploads the image with a virtual
++  placement (`U=1`, a size in cells) and prints cells of U+10EEEE whose foreground color names the image, underline
++  color the placement and combining marks the row and column. The picture shows wherever those cells are visible, so it
++  moves with the text, into the scrollback and back, and text written over a cell removes that cell's piece. The
++  placeholder cells themselves read as blank.
+ - While a remote machine shows its "not connected" placeholder, its panes' images are hidden.
+ - Everything painted over the pane surface occludes the images behind it, as in herdr: popups, peeks and persistent
+   floating panes including their one-cell drop shadow, menus, dialogs, help, settings, the update modal, the file
+@@ -263,7 +268,12 @@ Limits of this first version:
+   gets an error reply. The client never reads a file a pane program names. Panes of a remote machine show images the
+   same way: the picture travels in the pane's output stream and your own terminal draws it.
+ - **No images inside peeks.** A peek composes its terminal as cells only.
+-- **No Unicode placeholders.** A placement made of placeholder cells stays blank.
++- **Unicode placeholders are fitted to the cell.** The image keeps its aspect ratio in its grid, but on its short side
++  it is centred only to the nearest cell edge: the host takes a pixel offset where a placement starts and always ends it
++  on a cell edge. A pane shows at most 512 placeholder patches (a picture is one, or one per row where text cuts it);
++  scattered cells beyond that are not drawn. A cell that names no placement takes the image's smallest placement id. The
++  terminal library does not say which ids it numbered itself, so with several virtual placements of one image an unnamed
++  one can be taken for a named one.
+ - **No history for a late viewer.** The core keeps no pixels, so a client that attaches later does not see images
+   drawn earlier, and each client shows only what it was attached for. With several viewers every one answers and
+   draws on its own.

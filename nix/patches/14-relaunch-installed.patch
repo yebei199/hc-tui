@@ -1,0 +1,553 @@
+feat(update): restart into a newly installed version when asked to
+
+A package manager can replace hc-tui while clients are open, and they keep
+running the old version until the user quits. Terminals live in the core,
+so replacing the client is only a flicker.
+
+With HC_TUI_RELAUNCH naming the installed command, the client resolves it
+every 15 s and, once it leads elsewhere, execs it at the first quiet
+moment: nothing open or in progress, no undelivered input and the focused
+pane at its newest line. Unset, nothing changes. Pictures already drawn in
+panes are not redrawn: the core keeps no pixels.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9893d40..58def72 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -15,6 +15,7 @@ All notable changes to hc-tui are documented here. The format follows
+ - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
+ - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
+ - Images a program places with kitty's Unicode placeholders, as Claude Code does, are now drawn instead of staying blank. They move with their text and keep their aspect ratio.
++- hc-tui only: with `HC_TUI_RELAUNCH` set to the installed command, an open client restarts into a newly installed version at a quiet moment. Terminals keep running, but pictures drawn before the restart are gone until the program draws them again. See [runtime](docs/runtime.md#restarting-into-a-newly-installed-version).
+ - One-shot popups, worker popups and persistent floating panes now draw the inline images of their program, clipped to their content area. The images go away when the popup closes or the float hides. An open popup also follows changes of the host's colors and cell size.
+ 
+ ### Changed
+diff --git a/README.md b/README.md
+index 84c47b3..772fc43 100644
+--- a/README.md
++++ b/README.md
+@@ -162,6 +162,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
+       <ul>
+         <li>Carries over <code>~/.config/herdr/config.toml</code> (themes, prefix, bindings, sidebar layout) and reloads live with <code>Ctrl+B Shift+R</code>; Settings (<code>Ctrl+B s</code>) writes cleanly back.</li>
+         <li>24h-cached startup release check (opt out via <code>update.version_check = false</code> or <code>HC_TUI_NO_UPDATE_CHECK=1</code>), <code>--upgrade</code>, and <code>Ctrl+B u</code> in-place restart (safely refusing mise/Nix/cargo/dev builds).</li>
++        <li>Package-managed installs can set <code>HC_TUI_RELAUNCH</code> to the installed command: an open client restarts into a new version at a quiet moment. Pictures drawn before the restart are gone until the program draws them again (see <a href="docs/runtime.md#restarting-into-a-newly-installed-version">runtime</a>).</li>
+         <li>Built-in <code>hc-tui --skill</code> manual for coding agents, plus read-only external focus control via the <code>hc-tui-focus</code> document (<code>doc.set</code>).</li>
+       </ul>
+     </td>
+diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
+index 1966c86..8e9c2f9 100644
+--- a/crates/hc-tui/src/app/init.rs
++++ b/crates/hc-tui/src/app/init.rs
+@@ -252,6 +252,7 @@ impl App {
+             workspace_press: None,
+             tab_press: None,
+             overlays_seen: 0,
++            relaunch: Default::default(),
+             tab_drag_index: None,
+             tab_dragged: false,
+             interaction_core: None,
+diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
+index 42c6a61..5321fc9 100644
+--- a/crates/hc-tui/src/app/input_dispatch.rs
++++ b/crates/hc-tui/src/app/input_dispatch.rs
+@@ -7,6 +7,7 @@ impl App {
+     /// to a tracking pane return `false`).
+     pub(super) fn on_input(&mut self, ev: UiEvent, width: u16) -> bool {
+         self.settle_startup_focus(&ev);
++        self.note_user_input(&ev, std::time::Instant::now());
+         // While an image read is in flight, terminal-directed input —
+         // keys, pastes, IME text — queues behind it in order; mouse,
+         // resize and focus keep running. Replayed events from the
+diff --git a/crates/hc-tui/src/app/install_flow.rs b/crates/hc-tui/src/app/install_flow.rs
+index 65e564a..349fe35 100644
+--- a/crates/hc-tui/src/app/install_flow.rs
++++ b/crates/hc-tui/src/app/install_flow.rs
+@@ -75,7 +75,7 @@ impl Install {
+         (self.started.elapsed().as_millis() / FRAME.as_millis()) as usize % SPINNER.len()
+     }
+ 
+-    fn running(&self) -> bool {
++    pub(super) fn running(&self) -> bool {
+         matches!(self.step, Step::Running | Step::Verifying)
+     }
+ }
+diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
+index 8fc0277..a045e4b 100644
+--- a/crates/hc-tui/src/app/mod.rs
++++ b/crates/hc-tui/src/app/mod.rs
+@@ -81,6 +81,7 @@ mod preferences;
+ mod presentation;
+ mod probe;
+ mod reap;
++mod relaunch;
+ mod reload;
+ mod routing;
+ mod runtime;
+@@ -397,6 +398,7 @@ pub struct App {
+     tab_press: Option<mouse::TabPress>,
+     /// `open_overlays` as of the last turn: a new one ends every press.
+     overlays_seen: u16,
++    relaunch: relaunch::Relaunch,
+     tab_drag_index: Option<usize>,
+     tab_dragged: bool,
+     interaction_core: Option<String>,
+diff --git a/crates/hc-tui/src/app/mod_tests/cjk_ime.rs b/crates/hc-tui/src/app/mod_tests/cjk_ime.rs
+index a3386a8..aa082cb 100644
+--- a/crates/hc-tui/src/app/mod_tests/cjk_ime.rs
++++ b/crates/hc-tui/src/app/mod_tests/cjk_ime.rs
+@@ -20,7 +20,7 @@ fn hidden_cursor_vt() -> hc_vt::Vt {
+ 
+ /// One tab split between Claude Code (`t1`) and Codex (`t2`), both hiding
+ /// their cursor, with `focused` focused.
+-fn split_app(focused: &str, experimental: &str) -> App {
++pub(super) fn split_app(focused: &str, experimental: &str) -> App {
+     let terms = [("t1", "claude-code"), ("t2", "codex")]
+         .map(|(address, program)| {
+             let mut term = crate::sidebar::fixture::agent(address, "idle");
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index 14252a3..75b9221 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -70,6 +70,7 @@ mod pane_exit_focus;
+ mod peek_keep;
+ mod popup_text_commit;
+ mod preferences;
++mod relaunch;
+ mod reload;
+ mod remote_children;
+ mod reveal_focus;
+diff --git a/crates/hc-tui/src/app/mod_tests/relaunch.rs b/crates/hc-tui/src/app/mod_tests/relaunch.rs
+new file mode 100644
+index 0000000..3987e0b
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/relaunch.rs
+@@ -0,0 +1,207 @@
++//! `HC_TUI_RELAUNCH`: restart into a newly installed version when quiet.
++use super::cjk_ime::split_app;
++use super::focus_request_gates::popup;
++use super::*;
++use crate::app::mouse::WorkspacePress;
++use crate::app::wake::WakeKind;
++use crate::input::KeybindAction as A;
++use std::path::PathBuf;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++const COMMAND: &str = "/opt/bin/hc-tui";
++const SECOND: Duration = Duration::from_secs(1);
++
++/// What the watched command leads to; `None` while it cannot be resolved.
++type Installed = Arc<Mutex<Option<PathBuf>>>;
++
++fn install(installed: &Installed, version: Option<&str>) {
++    *installed.lock().unwrap() = version.map(PathBuf::from);
++}
++
++/// An app with a focused pane that began to watch `version` at `start`.
++fn watching(version: Option<&str>, start: Instant) -> (App, Installed) {
++    let mut app = split_app("t1", "");
++    let installed = Installed::default();
++    install(&installed, version);
++    let seen = Arc::clone(&installed);
++    let resolve = move |command: &std::path::Path| {
++        assert_eq!(command, std::path::Path::new(COMMAND));
++        seen.lock().unwrap().clone()
++    };
++    app.watch_installed(COMMAND.into(), Box::new(resolve), start);
++    (app, installed)
++}
++
++/// A new version is installed; the time of the first check after it.
++fn replaced() -> (App, Installed, Instant) {
++    let start = Instant::now();
++    let (app, installed) = watching(Some("/store/one"), start);
++    install(&installed, Some("/store/two"));
++    (app, installed, start + 20 * SECOND)
++}
++
++/// A new version is installed and the check for it is due by the real clock.
++fn overdue() -> App {
++    let start = Instant::now().checked_sub(20 * SECOND).unwrap();
++    let (app, installed) = watching(Some("/store/one"), start);
++    install(&installed, Some("/store/two"));
++    app
++}
++
++fn assert_relaunches(app: &mut App) {
++    assert!(app.quitting);
++    assert_eq!(app.take_restart(), Some(PathBuf::from(COMMAND)));
++}
++
++fn assert_stays(app: &mut App) {
++    assert!(!app.quitting);
++    assert_eq!(app.take_restart(), None);
++}
++
++#[tokio::test]
++async fn it_is_off_without_the_variable() {
++    for value in [None, Some(""), Some("hc-tui"), Some("/no/such/hc-tui")] {
++        let mut app = split_app("t1", "");
++        let env = value
++            .map(|value| ("HC_TUI_RELAUNCH".into(), value.into()))
++            .into_iter()
++            .collect();
++        app.set_relaunch(&env);
++        assert_eq!(app.relaunch_deadline(), None, "{value:?}");
++    }
++    let mut app = split_app("t1", "");
++    let here = std::env::current_exe().unwrap();
++    app.set_relaunch(
++        &[("HC_TUI_RELAUNCH".into(), here.into())]
++            .into_iter()
++            .collect(),
++    );
++    let due = app
++        .relaunch_deadline()
++        .expect("an installed command is watched");
++    assert!(app.wake_deadline().is_some_and(|wake| wake <= due));
++}
++
++#[tokio::test]
++async fn the_same_or_an_unresolvable_version_changes_nothing() {
++    let start = Instant::now();
++    let (mut app, installed) = watching(Some("/store/one"), start);
++    app.tick_relaunch(start + 20 * SECOND);
++    assert_stays(&mut app);
++    install(&installed, None);
++    app.tick_relaunch(start + 40 * SECOND);
++    assert_stays(&mut app);
++
++    let (mut never, installed) = watching(None, start);
++    install(&installed, Some("/store/two"));
++    never.tick_relaunch(start + 20 * SECOND);
++    assert_eq!(never.relaunch_deadline(), None);
++    assert_stays(&mut never);
++}
++
++#[tokio::test]
++async fn a_new_version_is_taken_at_the_next_check() {
++    let (mut app, _, due) = replaced();
++    app.tick_relaunch(due - 10 * SECOND);
++    assert_stays(&mut app);
++    app.tick_relaunch(due);
++    assert_relaunches(&mut app);
++}
++
++#[tokio::test]
++async fn the_loop_checks_when_the_deadline_passed() {
++    let mut app = overdue();
++    app.housekeeping(WakeKind::Deadline, None, false, false);
++    assert_relaunches(&mut app);
++}
++
++#[tokio::test]
++async fn recent_input_holds_it_back() {
++    let mut app = overdue();
++    let pointer = input::MouseInput {
++        kind: crate::app::input::MouseEventKind::Moved,
++        col: 50,
++        row: 10,
++        mods: hc_vt::Mods::NONE,
++        sgr_position: None,
++    };
++    app.on_input(UiEvent::Mouse(pointer), 100);
++    app.tick_relaunch(Instant::now());
++    assert_stays(&mut app);
++    app.tick_relaunch(Instant::now() + 4 * SECOND);
++    assert_relaunches(&mut app);
++}
++
++#[tokio::test]
++async fn input_not_yet_delivered_holds_it_back() {
++    let (mut app, _, due) = replaced();
++    app.on_input(UiEvent::Text("a".into()), 100);
++    assert!(app.pane.input_backlog().0 > 0, "the attach never opens");
++    app.tick_relaunch(due);
++    assert_stays(&mut app);
++}
++
++/// Something open or in progress, and how it ends.
++type Blocker = (&'static str, fn(&mut App), fn(&mut App));
++
++const BLOCKERS: [Blocker; 6] = [
++    ("popup", popup, |app| app.popup = None),
++    (
++        "dialog",
++        |app| app.on_action(A::RenameTab, 100),
++        |app| app.dialog = None,
++    ),
++    (
++        "copy mode",
++        |app| {
++            draw_to(app, 100, 24);
++            app.on_action(A::CopyMode, 100);
++            assert_eq!(app.mode, Mode::Copy);
++        },
++        |app| app.exit_copy_mode(false),
++    ),
++    (
++        "scrolled back",
++        |app| {
++            let vt = app.pane.vt().unwrap();
++            vt.feed(&b"line\r\n".repeat(60));
++            vt.scroll_delta(-5);
++        },
++        |app| app.pane.vt().unwrap().scroll_to_bottom(),
++    ),
++    (
++        "pressed row",
++        |app| {
++            app.workspace_press = Some(WorkspacePress {
++                endpoint_id: ClientEndpointId::Local,
++                workspace_id: "w".into(),
++                start_column: 0,
++                start_row: 0,
++            });
++        },
++        |app| app.workspace_press = None,
++    ),
++    (
++        "pending action",
++        |app| app.pending_actions = 1,
++        |app| app.pending_actions = 0,
++    ),
++];
++
++#[tokio::test]
++async fn whatever_is_open_or_in_progress_holds_it_back_without_a_redraw() {
++    for (name, open, close) in BLOCKERS {
++        let (mut app, _, due) = replaced();
++        open(&mut app);
++        let marks = app.sched.marks();
++        app.tick_relaunch(due);
++        app.tick_relaunch(due + SECOND);
++        assert_eq!(app.sched.marks(), marks, "{name}: no redraw");
++        assert!(!app.quitting, "{name}");
++        close(&mut app);
++        app.tick_relaunch(due + 2 * SECOND);
++        assert!(app.quitting, "{name}: cleared");
++        assert_relaunches(&mut app);
++    }
++}
+diff --git a/crates/hc-tui/src/app/relaunch.rs b/crates/hc-tui/src/app/relaunch.rs
+new file mode 100644
+index 0000000..c27a818
+--- /dev/null
++++ b/crates/hc-tui/src/app/relaunch.rs
+@@ -0,0 +1,138 @@
++//! `HC_TUI_RELAUNCH`: when a package manager repoints the installed command,
++//! the client replaces itself with it at a quiet moment. Terminals live in the
++//! core, so they carry on.
++
++use std::ffi::OsStr;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant};
++
++use hc_proto::endpoint::Env;
++
++use super::App;
++use super::install_flow::Install;
++
++const VARIABLE: &str = "HC_TUI_RELAUNCH";
++const CHECK_EVERY: Duration = Duration::from_secs(15);
++/// No input for this long counts as quiet.
++const QUIET: Duration = Duration::from_secs(3);
++/// How often to look for a quiet moment while a new version waits.
++const RETRY: Duration = Duration::from_secs(1);
++
++/// Where a command leads; `None` while it cannot be told, as in mid-switch.
++type Resolve = Box<dyn Fn(&Path) -> Option<PathBuf>>;
++
++#[derive(Default)]
++pub(super) struct Relaunch {
++    watch: Option<Watch>,
++    last_input: Option<Instant>,
++}
++
++struct Watch {
++    command: PathBuf,
++    started_as: PathBuf,
++    resolve: Resolve,
++    due: Instant,
++    pending: bool,
++}
++
++impl Watch {
++    fn start(command: PathBuf, resolve: Resolve, now: Instant) -> Option<Self> {
++        let started_as = resolve(&command)?;
++        Some(Self {
++            command,
++            started_as,
++            resolve,
++            due: now + CHECK_EVERY,
++            pending: false,
++        })
++    }
++
++    /// Whether this is a check that finds another version installed.
++    fn replaced(&mut self, now: Instant) -> bool {
++        if now < self.due {
++            return false;
++        }
++        let found = (self.resolve)(&self.command);
++        if let Some(target) = &found {
++            self.pending = *target != self.started_as;
++        }
++        self.due = now + if self.pending { RETRY } else { CHECK_EVERY };
++        // A command that just resolved is one `exec` can find.
++        found.is_some() && self.pending
++    }
++}
++
++impl App {
++    /// Watches the command `HC_TUI_RELAUNCH` names; unset or empty is off.
++    pub(crate) fn set_relaunch(&mut self, env: &Env) {
++        // A relative name would be searched on `PATH` by `exec`, not here.
++        let command = env
++            .get(OsStr::new(VARIABLE))
++            .map(PathBuf::from)
++            .filter(|command| command.is_absolute());
++        if let Some(command) = command {
++            let resolve: Resolve = Box::new(|path| std::fs::canonicalize(path).ok());
++            self.watch_installed(command, resolve, Instant::now());
++        }
++    }
++
++    pub(super) fn watch_installed(&mut self, command: PathBuf, resolve: Resolve, now: Instant) {
++        self.relaunch.watch = Watch::start(command, resolve, now);
++    }
++
++    pub(super) fn relaunch_deadline(&self) -> Option<Instant> {
++        self.relaunch.watch.as_ref().map(|watch| watch.due)
++    }
++
++    pub(super) fn note_user_input(&mut self, event: &super::UiEvent, now: Instant) {
++        use super::UiEvent as E;
++        if matches!(event, E::Key(_) | E::Text(_) | E::Paste(_) | E::Mouse(_)) {
++            self.relaunch.last_input = Some(now);
++        }
++    }
++
++    /// Asks the run loop to end in a restart once a new version is installed
++    /// and nothing would be lost. Never a reason to redraw.
++    pub(super) fn tick_relaunch(&mut self, now: Instant) {
++        let Some(watch) = self.relaunch.watch.as_mut() else {
++            return;
++        };
++        if !watch.replaced(now) {
++            return;
++        }
++        let command = watch.command.clone();
++        if self.quiet_for_relaunch(now) {
++            self.restart = Some(command);
++            self.quitting = true;
++        }
++    }
++
++    fn quiet_for_relaunch(&self, now: Instant) -> bool {
++        let idle = self
++            .relaunch
++            .last_input
++            .is_none_or(|at| now.saturating_duration_since(at) >= QUIET);
++        let unsent = self.prefix.armed() || self.pane.input_backlog().0 > 0;
++        let waiting = self.popup_pending.is_some()
++            || self.image_read.is_some()
++            || self.pending_actions > 0
++            || self.worktree_remove_wait.is_some()
++            || self.install.as_ref().is_some_and(Install::running);
++        let pressed = self.workspace_press.is_some() || self.tab_press.is_some();
++        idle && !unsent
++            && !waiting
++            && !pressed
++            && self.nothing_in_progress()
++            && self.at_live_bottom()
++    }
++
++    /// Whether the focused pane shows its newest line: a new client would.
++    fn at_live_bottom(&self) -> bool {
++        self.focused
++            .as_deref()
++            .and_then(|id| self.displayed_pane(id))
++            .and_then(|pane| pane.vt_ref())
++            .and_then(hc_vt::Vt::scrollbar)
++            .is_none_or(|bar| bar.offset + bar.len >= bar.total)
++    }
++}
+diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
+index 8f884df..a441538 100644
+--- a/crates/hc-tui/src/app/wake.rs
++++ b/crates/hc-tui/src/app/wake.rs
+@@ -167,6 +167,7 @@ impl App {
+             )
+             .chain(self.image_read.as_ref().map(|read| read.deadline))
+             .chain(self.install_tick_deadline())
++            .chain(self.relaunch_deadline())
+             .chain(self.audio_preview_deadline())
+             .min()
+     }
+@@ -174,10 +175,16 @@ impl App {
+     /// True when consecutive mouse motion/wheel events can be dispatched in
+     /// one bounded batch without crossing an overlay, drag, or mode boundary.
+     fn can_batch_mouse(&self) -> bool {
++        self.focused.is_some()
++            && self.pane.target() == self.focused.as_deref()
++            && self.nothing_in_progress()
++    }
++
++    /// Nothing is open or in progress: no other mode, no grab, selection or
++    /// overlay, and the client is staying.
++    pub(super) fn nothing_in_progress(&self) -> bool {
+         self.mode == Mode::Normal
+             && !self.quitting
+-            && self.focused.is_some()
+-            && self.pane.target() == self.focused.as_deref()
+             && self.pane_mouse_gesture.is_none()
+             && self.chrome_drag.is_none()
+             && self.active_selection_pane().is_none()
+@@ -383,6 +390,7 @@ impl App {
+             self.tick_waiting(now);
+             self.tick_branch(now);
+             self.tick_worktree_remove(now);
++            self.tick_relaunch(now);
+         }
+         if kind.drains() || serviced_pane {
+             self.drain_bells();
+diff --git a/crates/hc-tui/src/cli.rs b/crates/hc-tui/src/cli.rs
+index fbc6b37..7144056 100644
+--- a/crates/hc-tui/src/cli.rs
++++ b/crates/hc-tui/src/cli.rs
+@@ -213,6 +213,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
+     let mut app = App::new(watcher, open, live, shell, Arc::clone(&probe));
+ 
+     app.set_operations(rpc);
++    app.set_relaunch(env);
+     apply_endpoint_app(&mut app, endpoint, env);
+ 
+     let backend =
+diff --git a/docs/runtime.md b/docs/runtime.md
+index da308e0..382b2ca 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -339,6 +339,22 @@ alerts. One that stays silent and exits 0 has handled the alert: hc-tui neither
+ program. The programs run on the machine hc-tui runs on, also with `--remote`. They never touch the screen or hold up
+ the client.
+ 
++## Restarting into a newly installed version
++
++A package manager can replace hc-tui while clients are open. Set `HC_TUI_RELAUNCH` to the installed command, as an
++absolute path that the package manager repoints (a symlink such as `/etc/profiles/per-user/<user>/bin/hc-tui`), and a
++client replaces itself with the new version without being quit. Unset or empty leaves the feature off, as does a path
++that cannot be resolved at startup.
++
++Every 15 seconds the client resolves the path again. Once it leads elsewhere, the client waits for a quiet moment: three
++seconds without keyboard or mouse input; no dialog, menu, popup, shown float or other overlay; no other mode, such as
++copy mode; no drag, selection or pressed sidebar row; no action, installer, pasted image or typed input still on its
++way; no armed prefix; and the focused pane at its newest line. It then restores the terminal and runs the configured
++path with the arguments it was started with, in the same process.
++
++Terminals live in the core, so programs keep running and hidden persistent floats are found again. What only the client
++held is lost, notably the pictures already drawn in panes, which stay blank until the program draws them again.
++
+ ## Diagnostics snapshot
+ 
+ Set `HC_TUI_DIAG=<path>` when starting the client to make it explain itself.

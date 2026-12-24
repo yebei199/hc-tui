@@ -101,17 +101,16 @@ index 4837445..f5f0528 100644
      focus_request_core_id: Option<String>,
 diff --git a/crates/hc-tui/src/app/mod_tests/hidden_images.rs b/crates/hc-tui/src/app/mod_tests/hidden_images.rs
 new file mode 100644
-index 0000000..dfd6636
+index 0000000..b6e3db8
 --- /dev/null
 +++ b/crates/hc-tui/src/app/mod_tests/hidden_images.rs
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,147 @@
 +//! The client-wide limit over the images of hidden panes: the pane hidden
 +//! longest gives up its images first, a pane on screen never does.
 +
-+use super::observer_policy_tests::{drive_until_fresh_paint, serve_observer};
++use super::observer_policy_tests::{accept_attaches, drive_until_fresh_paint, serve_observer};
 +use super::*;
 +use crate::testcore;
-+use hc_proto::client::Attach;
 +use hc_proto::frame::Kind;
 +
 +/// Decoded size of the image every pane here stores.
@@ -223,15 +222,7 @@ index 0000000..dfd6636
 +async fn an_image_arriving_in_a_hidden_pane_makes_room_for_itself() {
 +    // t1 and t2 are hidden, t3 is on screen; one hidden image fits.
 +    let mut app = app_limited_to(&["t1", "t2", "t3"], 1);
-+    let (accepted, mut requests) = mpsc::channel(8);
-+    app.open_attach = Arc::new(move |params| {
-+        let accepted = accepted.clone();
-+        Box::pin(async move {
-+            let (core, read, write) = testcore::pair(64 * 1024);
-+            accepted.send((core, params.clone())).await.unwrap();
-+            Attach::open(read, write, None, &params).await
-+        })
-+    });
++    let mut requests = accept_attaches(&mut app, 8);
 +    let mut cores = Vec::new();
 +    for (channel, id) in [(7, "t1"), (8, "t2")] {
 +        app.focused = Some(id.into());
@@ -274,19 +265,36 @@ index 6056a86..70d1129 100644
  mod host_images;
  mod hyperlinks;
 diff --git a/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs b/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs
-index 22da68f..ef6ad0b 100644
+index 22da68f..5e6e84e 100644
 --- a/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs
 +++ b/crates/hc-tui/src/app/mod_tests/observer_policy_tests.rs
-@@ -15,7 +15,7 @@ fn visit(app: &mut App, id: &str) {
+@@ -15,7 +15,24 @@ fn visit(app: &mut App, id: &str) {
      app.sync_observers();
  }
  
 -async fn serve_observer(
++/// Every attach `app` opens from now on, with the fake core it talks to.
++pub(super) fn accept_attaches(
++    app: &mut App,
++    capacity: usize,
++) -> mpsc::Receiver<(testcore::FakeCore, hc_proto::terminal::AttachParams)> {
++    let (accepted, requests) = mpsc::channel(capacity);
++    app.open_attach = Arc::new(move |params| {
++        let accepted = accepted.clone();
++        Box::pin(async move {
++            let (core, read, write) = testcore::pair(64 * 1024);
++            accepted.send((core, params.clone())).await.unwrap();
++            Attach::open(read, write, None, &params).await
++        })
++    });
++    requests
++}
++
 +pub(super) async fn serve_observer(
      requests: &mut mpsc::Receiver<(testcore::FakeCore, hc_proto::terminal::AttachParams)>,
      terminal: &str,
      channel: u32,
-@@ -35,7 +35,7 @@ async fn serve_observer(
+@@ -35,7 +52,7 @@ async fn serve_observer(
      (core, params)
  }
  
@@ -295,6 +303,23 @@ index 22da68f..ef6ad0b 100644
      timeout(testcore::DEADLINE, async {
          while !app.observers[id].has_fresh_paint() {
              let event = app.pane_rx.recv().await.expect("pane event channel");
+@@ -53,15 +70,7 @@ async fn evicted_observer_closes_its_attach_and_a_revisit_repaints_history() {
+     let ids: Vec<String> = (1..=(cap + 2)).map(|n| format!("t{n}")).collect();
+     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+     let mut app = app_with(&refs);
+-    let (accepted, mut requests) = mpsc::channel(cap + 16);
+-    app.open_attach = Arc::new(move |params| {
+-        let accepted = accepted.clone();
+-        Box::pin(async move {
+-            let (core, read, write) = testcore::pair(64 * 1024);
+-            accepted.send((core, params.clone())).await.unwrap();
+-            Attach::open(read, write, None, &params).await
+-        })
+-    });
++    let mut requests = accept_attaches(&mut app, cap + 16);
+     visit(&mut app, "t1");
+     let (mut core1, _) = serve_observer(&mut requests, "t1", 7).await;
+     core1
 diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
 index 4d28fd8..23f1b61 100644
 --- a/crates/hc-tui/src/app/multipane.rs
@@ -443,14 +468,14 @@ index 43240c9..6cabf91 100644
              *cur = want;
 diff --git a/crates/hc-tui/src/app/pane/stored_images.rs b/crates/hc-tui/src/app/pane/stored_images.rs
 new file mode 100644
-index 0000000..f3e62ff
+index 0000000..60d2383
 --- /dev/null
 +++ b/crates/hc-tui/src/app/pane/stored_images.rs
 @@ -0,0 +1,34 @@
 +//! What one pane tells the client-wide image budget (`app/image_budget.rs`):
 +//! since when it is hidden, how much its images hold, and whether they
 +//! changed.
-+use super::*;
++use super::{Instant, Pane, State, Vt};
 +
 +impl Pane {
 +    /// When the pane left the screen; `None` while it is shown.
@@ -674,10 +699,10 @@ index 5a5cd25..7ce4a9d 100644
  
      /// Pushes the cell pitch into the terminal's pixel geometry. A new
 diff --git a/crates/hc-vt/tests/graphics.rs b/crates/hc-vt/tests/graphics.rs
-index 07c43ad..d6dee1b 100644
+index 07c43ad..b1f1fdf 100644
 --- a/crates/hc-vt/tests/graphics.rs
 +++ b/crates/hc-vt/tests/graphics.rs
-@@ -51,6 +51,62 @@ fn png_upload_is_decoded_to_the_same_rgba_pixels() {
+@@ -51,6 +51,66 @@ fn png_upload_is_decoded_to_the_same_rgba_pixels() {
      assert_eq!(image.data, RGBA_2X2);
  }
  
@@ -687,9 +712,13 @@ index 07c43ad..d6dee1b 100644
 +    let mut encoder = png::Encoder::new(&mut bytes, 3200, 2000);
 +    encoder.set_color(png::ColorType::Grayscale);
 +    encoder.set_depth(png::BitDepth::One);
-+    let mut writer = encoder.write_header().unwrap();
-+    writer.write_image_data(&vec![0xff; 400 * 2000]).unwrap();
-+    writer.finish().unwrap();
++    let mut writer = encoder
++        .write_header()
++        .expect("1-bit grayscale is a valid PNG header");
++    writer
++        .write_image_data(&vec![0xff; 400 * 2000])
++        .expect("3200 1-bit pixels are 400 bytes a row");
++    writer.finish().expect("writing to memory cannot fail");
 +    bytes
 +}
 +
@@ -740,7 +769,7 @@ index 07c43ad..d6dee1b 100644
  /// Places the 2x2 image over 4x2 cells at the top-left corner.
  fn draw_at_top(vt: &mut Vt) {
      vt.feed(&apc("a=T,f=32,s=2,v=2,i=7,c=4,r=2,q=2", RGBA_2X2_B64));
-@@ -94,6 +150,39 @@ fn alternate_screen_has_its_own_images() {
+@@ -94,6 +154,39 @@ fn alternate_screen_has_its_own_images() {
      assert_eq!(vt.kitty_placements().unwrap().len(), 1);
  }
  
