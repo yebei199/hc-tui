@@ -353,8 +353,9 @@ async fn passive_pane_stays_silent_on_resize_and_focus_until_input_then_claims_a
     drain_events(&mut app).await;
     assert!(!app.sizing.owns("t1"));
 
-    // Outer focus gain and outer window resize stay silent while unowned.
-    app.on_input(UiEvent::Focus(true), 120);
+    // An outer window resize stays silent while unowned, and the pane only
+    // remembers the focus. What a focused window claims: `window_focus`.
+    app.pane.focused(true);
     app.sizing.authorize_local_geometry();
     term.backend_mut().resize(100, 32);
     draw_now(&mut app, &mut term);
@@ -426,7 +427,7 @@ async fn passive_pane_stays_silent_on_resize_and_focus_until_input_then_claims_a
     }
 
     // Now another client takes over `t1` at 90x28: foreign Resize clears
-    // ownership so subsequent outer Focus(true) and resize do not fight back.
+    // ownership so a subsequent outer resize does not fight back.
     let mut foreign = Vec::with_capacity(4);
     foreign.extend_from_slice(&90u16.to_le_bytes());
     foreign.extend_from_slice(&28u16.to_le_bytes());
@@ -439,12 +440,12 @@ async fn passive_pane_stays_silent_on_resize_and_focus_until_input_then_claims_a
     assert!(!app.sizing.owns("t1"));
 
     // Focus loss (since positive focus was previously sent) still forwards,
-    // while a later Focus(true) and outer resize stay silent.
+    // while an outer resize without the focus stays silent.
     app.on_input(UiEvent::Focus(false), 110);
     let focus_out = read_kind(&mut active, Kind::Focus).await;
     assert_eq!(focus_out.payload.as_slice(), &[0]);
 
-    app.on_input(UiEvent::Focus(true), 110);
+    app.pane.focused(true);
     app.sizing.authorize_local_geometry();
     term.backend_mut().resize(115, 36);
     draw_now(&mut app, &mut term);
@@ -995,3 +996,6 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
 }
 #[path = "startup_and_size_tests.rs"]
 mod startup_and_size;
+
+#[path = "window_focus_tests.rs"]
+mod window_focus;

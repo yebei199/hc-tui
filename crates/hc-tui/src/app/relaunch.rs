@@ -63,6 +63,14 @@ impl Watch {
 }
 
 impl App {
+    /// A client that did not restart itself was opened by a person, whose
+    /// window takes the size of what it first shows.
+    pub(crate) fn note_launch(&mut self, env: &Env, pid: u32) {
+        if !crate::restart::is_restart(env, pid) {
+            self.sizing.open_window();
+        }
+    }
+
     /// Watches the command `HC_TUI_RELAUNCH` names; unset or empty is off.
     pub(crate) fn set_relaunch(&mut self, env: &Env) {
         // A relative name would be searched on `PATH` by `exec`, not here.

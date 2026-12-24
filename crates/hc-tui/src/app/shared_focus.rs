@@ -105,6 +105,8 @@ impl App {
                     return;
                 }
                 self.focused = Some(focus);
+                // A window that already has the focus sizes this one too.
+                self.sizing.authorize_local_geometry();
             }
             self.layout_seen = Some(stamp);
         }

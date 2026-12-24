@@ -50,6 +50,8 @@ impl App {
             UiEvent::Focus(focused) => {
                 self.outer_focused = Some(focused);
                 if focused {
+                    // The next draw claims the size of everything shown.
+                    self.sizing.authorize_local_geometry();
                     let _ = (self.host_control)(crate::host::SCHEME_QUERY.as_bytes());
                     self.mark_active_seen();
                 } else {

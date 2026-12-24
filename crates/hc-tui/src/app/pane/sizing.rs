@@ -77,15 +77,17 @@ impl Pane {
                     }
                     return;
                 }
-                live.size_owned = true;
+                if !std::mem::replace(&mut live.size_owned, true) {
+                    live.announce_focus(self.outer_focus);
+                }
                 if changed || live.registered_grid != (cols, rows) || live.core_grid != (cols, rows)
                 {
                     if live.registered_grid == (cols, rows) && live.core_grid != (cols, rows) {
                         live.force_size_claim = true;
                     }
                     live.desired_size = Some((cols, rows));
-                    self.push_controls();
                 }
+                self.push_controls();
             }
         }
     }

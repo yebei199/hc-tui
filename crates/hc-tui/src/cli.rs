@@ -214,6 +214,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
 
     app.set_operations(rpc);
     app.set_relaunch(env);
+    app.note_launch(env, std::process::id());
     apply_endpoint_app(&mut app, endpoint, env);
 
     let backend =

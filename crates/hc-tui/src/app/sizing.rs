@@ -45,6 +45,7 @@ pub(super) struct SizingState {
     claim_next: BTreeSet<String>,
     local_geometry: bool,
     local_layout_geometry: bool,
+    just_opened: bool,
     local_focus_epoch: u64,
     submitted_epochs: BTreeMap<u64, u64>,
     pub(super) pending_effect: Option<PendingLocalEffect>,
@@ -58,6 +59,7 @@ impl SizingState {
             claim_next: BTreeSet::new(),
             local_geometry: false,
             local_layout_geometry: false,
+            just_opened: false,
             local_focus_epoch: 0,
             submitted_epochs: BTreeMap::new(),
             pending_effect: None,
@@ -95,6 +97,18 @@ impl SizingState {
     /// without stealing foreign-owned panes.
     pub(super) fn authorize_local_geometry(&mut self) {
         self.local_geometry = true;
+    }
+
+    /// A person just opened this window: until it first shows a terminal it
+    /// counts as focused, unless it reports otherwise.
+    pub(super) fn open_window(&mut self) {
+        self.local_geometry = true;
+        self.just_opened = true;
+    }
+
+    /// Whether the window of `open_window` has not shown a terminal yet.
+    pub(super) fn just_opened(&self) -> bool {
+        self.just_opened
     }
 
     /// Explicit local layout mutation on the focused tab (split, ratio drag,
@@ -271,11 +285,16 @@ impl SizingState {
     }
 
     /// Per-pane sizing and new-lease open intent for one visible tiled pane.
+    /// The window that has the focus decides the size: `window_focused` turns
+    /// each local geometry action, gaining the focus included, into a claim on
+    /// everything shown, whoever sized it before. It is no claim by itself:
+    /// two windows on two computers can both believe they have the focus.
     pub(super) fn tiled_pane_intent(
         &mut self,
         id: &str,
         alloc: (u16, u16),
         settling: bool,
+        window_focused: bool,
         view: &View,
     ) -> (SizeIntent, OpenIntent) {
         if settling {
@@ -289,7 +308,8 @@ impl SizingState {
             let lagged = std::mem::take(&mut size.holder_lags);
             self.local_geometry || lagged || size.requested != alloc
         });
-        let claim = self.local_layout_geometry || authorized || follows;
+        let decides = self.local_geometry && window_focused;
+        let claim = self.local_layout_geometry || authorized || follows || decides;
         if claim {
             self.record_claimed(id, alloc, view);
             (SizeIntent::Claim, OpenIntent::LOCAL)
@@ -307,9 +327,12 @@ impl SizingState {
 
     /// Consumes geometry authorization after a settled draw pass once no
     /// creation focus is still waiting to land.
-    pub(super) fn finish_geometry_pass(&mut self, settling: bool) {
+    /// A pass that showed no terminal, like the first ones of a starting
+    /// client, leaves the action for the pass that does.
+    pub(super) fn finish_geometry_pass(&mut self, settling: bool, shown: bool) {
         if !settling && !self.awaits_creation() {
-            self.local_geometry = false;
+            self.local_geometry &= !shown;
+            self.just_opened &= !shown;
             self.local_layout_geometry = false;
         }
     }
