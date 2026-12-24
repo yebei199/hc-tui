@@ -249,6 +249,7 @@ impl App {
             workspace_press: None,
             tab_press: None,
             overlays_seen: 0,
+            relaunch: Default::default(),
             tab_drag_index: None,
             tab_dragged: false,
             interaction_core: None,

@@ -213,6 +213,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
     let mut app = App::new(watcher, open, live, shell, Arc::clone(&probe));
 
     app.set_operations(rpc);
+    app.set_relaunch(env);
     apply_endpoint_app(&mut app, endpoint, env);
 
     let backend =

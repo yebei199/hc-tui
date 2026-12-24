@@ -82,6 +82,7 @@ mod preferences;
 mod presentation;
 mod probe;
 mod reap;
+mod relaunch;
 mod reload;
 mod routing;
 mod runtime;
@@ -406,6 +407,7 @@ pub struct App {
     tab_press: Option<mouse::TabPress>,
     /// `open_overlays` as of the last turn: a new one ends every press.
     overlays_seen: u16,
+    relaunch: relaunch::Relaunch,
     tab_drag_index: Option<usize>,
     tab_dragged: bool,
     interaction_core: Option<String>,

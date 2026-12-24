@@ -167,6 +167,7 @@ impl App {
             )
             .chain(self.image_read.as_ref().map(|read| read.deadline))
             .chain(self.install_tick_deadline())
+            .chain(self.relaunch_deadline())
             .chain(self.audio_preview_deadline())
             .min()
     }
@@ -174,10 +175,16 @@ impl App {
     /// True when consecutive mouse motion/wheel events can be dispatched in
     /// one bounded batch without crossing an overlay, drag, or mode boundary.
     fn can_batch_mouse(&self) -> bool {
+        self.focused.is_some()
+            && self.pane.target() == self.focused.as_deref()
+            && self.nothing_in_progress()
+    }
+
+    /// Nothing is open or in progress: no other mode, no grab, selection or
+    /// overlay, and the client is staying.
+    pub(super) fn nothing_in_progress(&self) -> bool {
         self.mode == Mode::Normal
             && !self.quitting
-            && self.focused.is_some()
-            && self.pane.target() == self.focused.as_deref()
             && self.pane_mouse_gesture.is_none()
             && self.chrome_drag.is_none()
             && self.active_selection_pane().is_none()
@@ -386,6 +393,7 @@ impl App {
             self.tick_waiting(now);
             self.tick_branch(now);
             self.tick_worktree_remove(now);
+            self.tick_relaunch(now);
         }
         if kind.drains() || serviced_pane {
             self.drain_bells();

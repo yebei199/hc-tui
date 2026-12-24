@@ -70,6 +70,7 @@ mod pane_exit_focus;
 mod peek_keep;
 mod popup_text_commit;
 mod preferences;
+mod relaunch;
 mod reload;
 mod remote_children;
 mod reveal_focus;

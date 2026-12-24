@@ -20,7 +20,7 @@ fn hidden_cursor_vt() -> hc_vt::Vt {
 
 /// One tab split between Claude Code (`t1`) and Codex (`t2`), both hiding
 /// their cursor, with `focused` focused.
-fn split_app(focused: &str, experimental: &str) -> App {
+pub(super) fn split_app(focused: &str, experimental: &str) -> App {
     let terms = [("t1", "claude-code"), ("t2", "codex")]
         .map(|(address, program)| {
             let mut term = crate::sidebar::fixture::agent(address, "idle");

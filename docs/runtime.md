@@ -341,6 +341,22 @@ alerts. One that stays silent and exits 0 has handled the alert: hc-tui neither 
 program. The programs run on the machine hc-tui runs on, also with `--remote`. They never touch the screen or hold up
 the client.
 
+## Restarting into a newly installed version
+
+A package manager can replace hc-tui while clients are open. Set `HC_TUI_RELAUNCH` to the installed command, as an
+absolute path that the package manager repoints (a symlink such as `/etc/profiles/per-user/<user>/bin/hc-tui`), and a
+client replaces itself with the new version without being quit. Unset or empty leaves the feature off, as does a path
+that cannot be resolved at startup.
+
+Every 15 seconds the client resolves the path again. Once it leads elsewhere, the client waits for a quiet moment: three
+seconds without keyboard or mouse input; no dialog, menu, popup, shown float or other overlay; no other mode, such as
+copy mode; no drag, selection or pressed sidebar row; no action, installer, pasted image or typed input still on its
+way; no armed prefix; and the focused pane at its newest line. It then restores the terminal and runs the configured
+path with the arguments it was started with, in the same process.
+
+Terminals live in the core, so programs keep running and hidden persistent floats are found again. What only the client
+held is lost, notably the pictures already drawn in panes, which stay blank until the program draws them again.
+
 ## Diagnostics snapshot
 
 Set `HC_TUI_DIAG=<path>` when starting the client to make it explain itself.
