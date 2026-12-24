@@ -1,0 +1,266 @@
+fix(notifications): stay quiet over an agent's startup sign-in check
+
+Some agents, such as Antigravity CLI, report `blocked` with kind `auth` as
+their first status on every start, while they check a saved sign-in, and
+take it back by themselves. That first status no longer alerts; the sidebar
+still shows it. A sign-in asked for after any other status, and every other
+kind of block, alerts as before.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ceea2e0..b812850 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -25,6 +25,7 @@ All notable changes to hc-tui are documented here. The format follows
+ 
+ ### Fixed
+ 
++- Starting an agent that checks its saved sign-in first, such as Antigravity CLI, no longer rings or shows "needs attention" each time. A sign-in the agent asks for later, and any other question or permission prompt, still alerts.
+ - Dragging a workspace no longer loses or misplaces rows. A row lands only in its own machine's part of the list and the end of a list is always reachable. A move that is retried after another client's change keeps workspaces this client does not know, and still moves a folder workspace that got its stable identity meanwhile. Numbers, the navigator, the agents panel and next/previous workspace follow the rows for a repository's worktrees too. A popup that is starting, a lost focus, a resize and folding the sidebar end the drag (#173).
+ - On a core without `size_control` (official `hc` up to 0.1.23), a client that only looks on now keeps its size current at the core. A window opened narrow and widened a moment later, as tiling window managers do, no longer leaves its programs narrow until the first key, and when the client that owns the size leaves, the programs take the real size of the remaining window instead of the one it had at startup.
+ - A terminal this client sizes now follows its pane when somebody else changes the layout: another client, `hc-tui layout`, or a neighbouring program that ends. Before, the terminal kept its old size under the "Terminal uses a different size" card until you typed. Terminals another client sizes are left alone.
+diff --git a/crates/hc-tui/src/app/mod_tests/m4s2.rs b/crates/hc-tui/src/app/mod_tests/m4s2.rs
+index 26ac6e4..39156bd 100644
+--- a/crates/hc-tui/src/app/mod_tests/m4s2.rs
++++ b/crates/hc-tui/src/app/mod_tests/m4s2.rs
+@@ -53,12 +53,23 @@ pub(super) fn stamp_activity(term: &mut hc_proto::terminal::Terminal, records: s
+ 
+ /// Republish `address` at `word`/`turn` and reconcile — one watcher cycle.
+ pub(super) fn publish_word(app: &mut App, address: &str, word: &str, turn: u64) {
++    let status = crate::sidebar::fixture::status(word);
++    publish_status(app, address, Some(status), turn);
++}
++
++/// The same for a whole status; `None` is a pane back at its shell.
++pub(super) fn publish_status(
++    app: &mut App,
++    address: &str,
++    status: Option<hc_proto::terminal::Status>,
++    turn: u64,
++) {
+     let mut terms: Vec<_> = app.view.inventory.terminals().values().cloned().collect();
+     let term = terms
+         .iter_mut()
+         .find(|t| t.address == address)
+         .expect("test pane");
+-    term.status = Some(crate::sidebar::fixture::status(word));
++    term.status = status;
+     term.turn = turn;
+     stamp_activity(
+         term,
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index bb6dfc7..b522c1a 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -96,6 +96,7 @@ mod sidebar_tab_rows_short;
+ mod sidebar_tab_rows_worktree;
+ mod sidebar_wrapped_rows;
+ mod size_notice_retarget;
++mod startup_sign_in_alerts;
+ mod sync_output;
+ mod update_card;
+ mod update_source;
+diff --git a/crates/hc-tui/src/app/mod_tests/startup_sign_in_alerts.rs b/crates/hc-tui/src/app/mod_tests/startup_sign_in_alerts.rs
+new file mode 100644
+index 0000000..4fafc13
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/startup_sign_in_alerts.rs
+@@ -0,0 +1,139 @@
++//! An agent that checks a saved sign-in while it starts reports `blocked`
++//! with kind `auth` before anything else, then `idle` by itself. That first
++//! status asks nobody for anything, so it raises no alert; every other way
++//! into `blocked` still does.
++use super::m4s2::{app_alerts, captured, notification_count, publish_status, visible_title};
++use super::waiting::agent_status_of;
++use super::*;
++use crate::chrome::status::AgentStatus;
++use crate::config::ToastDelivery;
++use hc_proto::terminal::Status;
++
++fn blocked(kind: &str) -> Option<Status> {
++    Some(Status {
++        kind: Some(kind.into()),
++        ..crate::sidebar::fixture::status("blocked")
++    })
++}
++
++fn word(word: &str) -> Option<Status> {
++    Some(crate::sidebar::fixture::status(word))
++}
++
++/// `t1` sits on an unwatched tab with a plain shell in it; `t2` is watched.
++fn app_with_a_shell() -> App {
++    let mut app = app_alerts();
++    publish_status(&mut app, "t1", None, 0);
++    app
++}
++
++/// The bells rung while `run` publishes to `address`, with toasts off.
++fn bells(address: &str, run: &[Option<Status>]) -> usize {
++    let mut app = app_alerts();
++    app.shell.toast_delivery = ToastDelivery::Off;
++    // The test runner mutes the client; these tests count its bells.
++    app.host_alerts.host.muted = false;
++    publish_status(&mut app, address, None, 0);
++    let (bytes, sink) = captured();
++    app.set_host_control(sink);
++    for status in run {
++        publish_status(&mut app, address, status.clone(), 0);
++    }
++    let bytes = bytes.lock().unwrap();
++    bytes.iter().filter(|b| b.as_slice() == b"\x07").count()
++}
++
++#[tokio::test]
++async fn a_sign_in_check_at_startup_is_quiet() {
++    let mut app = app_with_a_shell();
++    publish_status(&mut app, "t1", blocked("auth"), 0);
++    assert_eq!(notification_count(&app), 0, "the check alerted");
++    assert_eq!(
++        agent_status_of(&app, "t1"),
++        AgentStatus::Blocked,
++        "the sidebar must still show it"
++    );
++    publish_status(&mut app, "t1", word("idle"), 0);
++    assert_eq!(notification_count(&app), 0, "leaving the check alerted");
++
++    // The request sound rings even on the watched tab, so check both.
++    for address in ["t1", "t2"] {
++        let startup = [blocked("auth"), blocked("auth"), word("idle")];
++        assert_eq!(bells(address, &startup), 0, "{address} rang");
++    }
++}
++
++#[tokio::test]
++async fn any_other_first_block_alerts() {
++    for kind in ["permission", "question"] {
++        let mut app = app_with_a_shell();
++        publish_status(&mut app, "t1", blocked(kind), 0);
++        assert_eq!(
++            visible_title(&app).as_deref(),
++            Some("t1 needs attention"),
++            "{kind}"
++        );
++        assert_eq!(bells("t2", &[blocked(kind)]), 1, "{kind}");
++    }
++}
++
++#[tokio::test]
++async fn a_question_right_after_the_startup_check_alerts() {
++    let mut app = app_with_a_shell();
++    publish_status(&mut app, "t1", blocked("auth"), 0);
++    publish_status(&mut app, "t1", blocked("question"), 0);
++    assert_eq!(visible_title(&app).as_deref(), Some("t1 needs attention"));
++}
++
++#[tokio::test]
++async fn losing_the_sign_in_later_alerts() {
++    for before in ["idle", "working", "done"] {
++        let mut app = app_with_a_shell();
++        publish_status(&mut app, "t1", blocked("auth"), 0);
++        publish_status(&mut app, "t1", word(before), 0);
++        publish_status(&mut app, "t1", blocked("auth"), 0);
++        assert_eq!(
++            visible_title(&app).as_deref(),
++            Some("t1 needs attention"),
++            "{before}"
++        );
++    }
++}
++
++/// `working` came and went between two publishes: only `turn` shows it.
++#[tokio::test]
++async fn losing_the_sign_in_in_an_unseen_turn_alerts() {
++    let startup_then_work = [(0, 0), (1, 1)];
++    for (turn, alerts) in startup_then_work {
++        let mut app = app_with_a_shell();
++        publish_status(&mut app, "t1", blocked("auth"), 0);
++        publish_status(&mut app, "t1", blocked("auth"), turn);
++        assert_eq!(notification_count(&app), alerts, "turn {turn}");
++    }
++}
++
++#[tokio::test]
++async fn an_agent_restarted_in_its_pane_starts_over() {
++    let mut app = app_with_a_shell();
++    publish_status(&mut app, "t1", word("idle"), 0);
++    publish_status(&mut app, "t1", None, 0);
++    publish_status(&mut app, "t1", blocked("auth"), 0);
++    assert_eq!(notification_count(&app), 0, "the restart alerted");
++    publish_status(&mut app, "t1", word("idle"), 0);
++    publish_status(&mut app, "t1", blocked("permission"), 0);
++    assert_eq!(visible_title(&app).as_deref(), Some("t1 needs attention"));
++}
++
++/// A client that connects sees `blocked` first too. Whatever was there before
++/// it is not news, and the pane alerts again from then on.
++#[tokio::test]
++async fn connecting_to_a_pane_that_waits_for_sign_in_is_quiet() {
++    let mut app = app_with_a_shell();
++    publish_status(&mut app, "t1", word("idle"), 0);
++    app.view.generation += 1;
++    publish_status(&mut app, "t1", blocked("auth"), 0);
++    assert_eq!(notification_count(&app), 0, "connecting alerted");
++    publish_status(&mut app, "t1", word("working"), 0);
++    publish_status(&mut app, "t1", blocked("auth"), 1);
++    assert_eq!(visible_title(&app).as_deref(), Some("t1 needs attention"));
++}
+diff --git a/crates/hc-tui/src/app/synthesize.rs b/crates/hc-tui/src/app/synthesize.rs
+index 8bb7990..44aa591 100644
+--- a/crates/hc-tui/src/app/synthesize.rs
++++ b/crates/hc-tui/src/app/synthesize.rs
+@@ -48,6 +48,13 @@ impl App {
+         }
+     }
+ 
++    /// `blocked` over signing in. Some agents (Antigravity CLI) report it
++    /// first thing on every start, while they check a saved sign-in, and
++    /// take it back by themselves; as a first status it asks for nobody.
++    fn is_sign_in(status: &hc_proto::terminal::Status) -> bool {
++        status.state == "blocked" && status.kind.as_deref() == Some("auth")
++    }
++
+     /// Diff every agent pane's effective status word against the last
+     /// reconcile. Sub-agent terminals report to their parent and never
+     /// alert. The word diff is the dedup — exactly one alert per change —
+@@ -125,7 +132,7 @@ impl App {
+             if term.parent.as_ref().is_some_and(|p| !p.is_empty()) {
+                 continue; // sub-agents report to their parent, not the person
+             }
+-            let word = crate::project::effective_status(term).map(|s| s.state.clone());
++            let status = crate::project::effective_status(term);
+             let state = self
+                 .notifications
+                 .panes
+@@ -142,11 +149,15 @@ impl App {
+             }
+             let prev = state.word.take();
+             let prev_turn = state.turn;
+-            state.word = word.clone();
+             state.turn = term.turn;
+             // `turn` only climbs on working exits; a compressed gap bumps it
+             // while the word sits still. A shrink means a fresh core — reseed.
+             let turn_bump = term.turn > prev_turn;
++            // Until an agent reports past its startup sign-in check it has
++            // said nothing: the next word is still its first.
++            let starting = prev.is_none() && !turn_bump && status.is_some_and(Self::is_sign_in);
++            let word = status.filter(|_| !starting).map(|s| s.state.clone());
++            state.word = word.clone();
+             if prev == word && !turn_bump {
+                 continue;
+             }
+diff --git a/docs/parity.md b/docs/parity.md
+index c6b09a1..811d1f4 100644
+--- a/docs/parity.md
++++ b/docs/parity.md
+@@ -822,7 +822,10 @@ Everything else on the compared surfaces still diffs normally.
+   completion-evidence validation, same-pane dedupe, queue, kind TTL). The
+   visible card/banner, OSC 9/99 bytes and `prefix+o` focus are byte/frame
+   identical; only the trigger evidence is a word diff instead of a server
+-  event.
++  event. An agent whose first status is `blocked` with kind `auth` raises
++  no alert (hc-tui only): some agents report that on every start, while they
++  check a saved sign-in, and go on by themselves. The sidebar still shows it,
++  and `auth` after any other status alerts as usual.
+ - **No built-in notification sounds.** `[ui.sound]` `path`, `done_path` and
+   `request_path` play through the reference's players in its order, with the
+   same path resolution, 15-second limit, per-agent overrides and
