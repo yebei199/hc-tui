@@ -162,6 +162,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
       <ul>
         <li>Carries over <code>~/.config/herdr/config.toml</code> (themes, prefix, bindings, sidebar layout) and reloads live with <code>Ctrl+B Shift+R</code>; Settings (<code>Ctrl+B s</code>) writes cleanly back.</li>
         <li>24h-cached startup release check (opt out via <code>update.version_check = false</code> or <code>HC_TUI_NO_UPDATE_CHECK=1</code>), <code>--upgrade</code>, and <code>Ctrl+B u</code> in-place restart (safely refusing mise/Nix/cargo/dev builds).</li>
+        <li>Package-managed installs can set <code>HC_TUI_RELAUNCH</code> to the installed command: an open client restarts into a new version at a quiet moment. Pictures drawn before the restart are gone until the program draws them again (see <a href="docs/runtime.md#restarting-into-a-newly-installed-version">runtime</a>).</li>
         <li>Built-in <code>hc-tui --skill</code> manual for coding agents, plus read-only external focus control via the <code>hc-tui-focus</code> document (<code>doc.set</code>).</li>
       </ul>
     </td>

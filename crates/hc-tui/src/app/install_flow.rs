@@ -75,7 +75,7 @@ impl Install {
         (self.started.elapsed().as_millis() / FRAME.as_millis()) as usize % SPINNER.len()
     }
 
-    fn running(&self) -> bool {
+    pub(super) fn running(&self) -> bool {
         matches!(self.step, Step::Running | Step::Verifying)
     }
 }
