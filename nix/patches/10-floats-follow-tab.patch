@@ -7,7 +7,7 @@ tab's terminals. A client started later finds the new id in the layout
 document and ends no float before it has read that document.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 227c21d..9e2693d 100644
+index 6206c71..1b26c8c 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -63,10 +63,10 @@ index cf089c4..f1a48ba 100644
                  .floats
                  .get(&key)
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 1df9d40..e46aeda 100644
+index 8dde191..e8eedb0 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
-@@ -69,6 +69,7 @@ mod navigator;
+@@ -70,6 +70,7 @@ mod navigator;
  mod notices;
  pub(crate) mod notifications;
  mod notifications_focus;
@@ -210,10 +210,10 @@ index 0000000..5192a74
 +    assert!(!entry.kill_sent);
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 70d1129..f7095b7 100644
+index eaf5541..6e802a1 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
-@@ -26,6 +26,7 @@ mod float_size;
+@@ -25,6 +25,7 @@ mod float_size;
  mod float_size_wire;
  mod float_takeover;
  mod floats;
@@ -341,12 +341,12 @@ index 0000000..2b27a7e
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
-index edebb0c..f76ab65 100644
+index e6cb6de..1f418d6 100644
 --- a/crates/hc-tui/src/app/popup.rs
 +++ b/crates/hc-tui/src/app/popup.rs
-@@ -378,6 +378,11 @@ impl App {
-     /// or drops when its `rm` terminal is reaped.
-     pub(super) fn reconcile_popups(&mut self) {
+@@ -381,6 +381,11 @@ impl App {
+             return;
+         }
          let focused_owner = self.focused_owner_key();
 +        let owner_gone = self
 +            .popup
@@ -356,7 +356,7 @@ index edebb0c..f76ab65 100644
          if let Some(popup) = &mut self.popup {
              let seen = self.view.inventory.get(&popup.terminal).is_some();
              popup.seen |= seen;
-@@ -387,9 +392,6 @@ impl App {
+@@ -390,9 +395,6 @@ impl App {
                  // The qualified owner tab disappeared for good — kill.
                  // `sync_float_focus` normally demotes a focus switch the
                  // same event; the wrong-owner arm stays defensive.
@@ -367,10 +367,10 @@ index edebb0c..f76ab65 100644
                      .key
                      .as_ref()
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index 5a8d3a2..1bdbbea 100644
+index 808c231..04a2c77 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
-@@ -48,6 +48,7 @@ impl App {
+@@ -47,6 +47,7 @@ impl App {
              }
              self.presentation
                  .project(&self.view, &mut self.projection, &self.waiting);
@@ -379,10 +379,10 @@ index 5a8d3a2..1bdbbea 100644
              self.apply_branch_overlay();
              self.probe
 diff --git a/crates/hc-tui/src/structure/mod.rs b/crates/hc-tui/src/structure/mod.rs
-index 4b508b8..55466ea 100644
+index 44722b5..414dab8 100644
 --- a/crates/hc-tui/src/structure/mod.rs
 +++ b/crates/hc-tui/src/structure/mod.rs
-@@ -125,6 +125,15 @@ impl Document {
+@@ -118,6 +118,15 @@ impl Document {
          }
          Ok(document)
      }
@@ -399,10 +399,10 @@ index 4b508b8..55466ea 100644
  
  #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 diff --git a/docs/layout.md b/docs/layout.md
-index 09de6d7..c156aaf 100644
+index 9999224..9ae010e 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
-@@ -83,6 +83,11 @@ does nothing until a request with a new `id` arrives:
+@@ -93,6 +93,11 @@ does nothing until a request with a new `id` arrives:
    when it switches to a different core, becomes the baseline and is not applied.
    The last applied `id` survives reconnects to the same core.
  

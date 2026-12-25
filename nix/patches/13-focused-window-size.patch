@@ -11,28 +11,33 @@ would take the size from each other forever. Losing the focus gives nothing
 back. A program whose size is taken over also hears about the focus, which a
 passive connection only remembered.
 
-A focus reported before the terminals arrived counts for the first ones
-shown. Terminals that report no focus behave as before. kitty reports changes
-only, so a window that opens with the focus stays passive until its first
-key, click or focus change.
+A window a person just opened counts as focused until it first shows a
+terminal, unless it reports a lost focus: kitty reports changes only, and a
+core keeps the size nobody is setting, so a lone new window stayed at the old
+width until a key. A client that restarted itself into a new version is told
+apart by HC_TUI_RESTARTED, which holds its pid, and claims nothing, nor does a
+reconnect: idle windows elsewhere restart on every update.
+
+A focus reported before the terminals arrived counts for the first ones shown.
+Otherwise terminals that report no focus behave as before.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index ac52362..7dc1778 100644
+index 4528632..d94f488 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -20,6 +20,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -18,6 +18,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Changed
  
-+- hc-tui only: the outer window that has the focus decides the size of what it shows. Focusing a window, resizing it or switching its tab claims the size of every tiled pane in it, without a key or a click, and a window without the focus never takes the size back. A host terminal that never reports its focus behaves as before.
++- hc-tui only: the outer window that has the focus decides the size of what it shows. Focusing a window, resizing it or switching its tab claims the size of every tiled pane in it, without a key or a click, and a window without the focus never takes the size back. A window you just opened counts as focused when it first shows its terminals; one that restarted itself after an update or reconnected does not. Otherwise a host terminal that never reports its focus behaves as before.
  - A label given to a pane by hand now names it before the title its program reports, in the sidebar's `pane` token, on the pane border and in `workspace_tab_rows` agent rows, as the navigator already did. herdr 0.9.5 shows the reported title first there. Panes without a label and hidden workers are unchanged.
  
  ### Fixed
 diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
-index 5321fc9..a58615b 100644
+index 3c605b8..de2e2ed 100644
 --- a/crates/hc-tui/src/app/input_dispatch.rs
 +++ b/crates/hc-tui/src/app/input_dispatch.rs
-@@ -47,6 +47,8 @@ impl App {
+@@ -50,6 +50,8 @@ impl App {
              UiEvent::Focus(focused) => {
                  self.outer_focused = Some(focused);
                  if focused {
@@ -42,10 +47,10 @@ index 5321fc9..a58615b 100644
                      self.mark_active_seen();
                  } else {
 diff --git a/crates/hc-tui/src/app/pane/intent_tests.rs b/crates/hc-tui/src/app/pane/intent_tests.rs
-index fffa6da..b4e642e 100644
+index 492502e..577a580 100644
 --- a/crates/hc-tui/src/app/pane/intent_tests.rs
 +++ b/crates/hc-tui/src/app/pane/intent_tests.rs
-@@ -311,3 +311,23 @@ async fn claiming_allocate_at_same_grid_upgrades_passive_opening_attach() {
+@@ -304,3 +304,23 @@ async fn claiming_allocate_at_same_grid_upgrades_passive_opening_attach() {
      assert_eq!(pane.size_owned_grid(), Some(("t7", (100, 30))));
      assert_eq!(pane.is_passive_size(), None);
  }
@@ -70,10 +75,10 @@ index fffa6da..b4e642e 100644
 +    no_kind(&mut core, CH, &[Kind::Focus], 30).await;
 +}
 diff --git a/crates/hc-tui/src/app/pane/notices.rs b/crates/hc-tui/src/app/pane/notices.rs
-index 0806962..601ab87 100644
+index a7194b6..c57eeca 100644
 --- a/crates/hc-tui/src/app/pane/notices.rs
 +++ b/crates/hc-tui/src/app/pane/notices.rs
-@@ -104,9 +104,7 @@ impl Pane {
+@@ -99,9 +99,7 @@ impl Pane {
              live.size_owned = true;
              live.force_size_claim = true;
              live.desired_size = Some(self.allocated);
@@ -84,11 +89,44 @@ index 0806962..601ab87 100644
              self.push_controls();
          }
      }
+diff --git a/crates/hc-tui/src/app/pane/size_control_tests.rs b/crates/hc-tui/src/app/pane/size_control_tests.rs
+index 7947ff2..dbaeac7 100644
+--- a/crates/hc-tui/src/app/pane/size_control_tests.rs
++++ b/crates/hc-tui/src/app/pane/size_control_tests.rs
+@@ -214,3 +214,28 @@ fn without_mode_2048_replies_strips_only_csi_48_t() {
+         b"\x1b[48;t\x1b[48;24;80"
+     );
+ }
++
++#[tokio::test]
++async fn a_focused_window_claims_a_size_control_wire_with_resize_then_focus() {
++    // `true`: the other viewer left the grid at our size, so only the focus
++    // is left to move the leadership.
++    for same_grid in [false, true] {
++        let (mut pane, mut rx, mut accept) = rig();
++        pane.allocate(80, 24, SizeIntent::Passive);
++        pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
++        let grid = if same_grid { (80, 24) } else { (100, 30) };
++        let (mut core, _) = serve_size_control(&mut accept, grid.0, grid.1).await;
++        step_until_live(&mut pane, &mut rx).await;
++        send_size_control(&mut pane, &mut rx, &mut core, grid.0, grid.1, false).await;
++        paint(&mut pane, &mut rx, &mut core, b"ready").await;
++        pane.focused(true);
++        no_kind(&mut core, CH, &[Kind::Resize, Kind::Focus], 30).await;
++
++        pane.allocate(80, 24, SizeIntent::Claim);
++        if !same_grid {
++            let resize = read_kind(&mut core, CH, Kind::Resize).await;
++            assert_eq!(resize.payload, [80, 0, 24, 0]);
++        }
++        assert_eq!(read_kind(&mut core, CH, Kind::Focus).await.payload, [1]);
++    }
++}
 diff --git a/crates/hc-tui/src/app/pane/sizing.rs b/crates/hc-tui/src/app/pane/sizing.rs
-index aa0bd4a..c27447a 100644
+index 8aede76..d4e648f 100644
 --- a/crates/hc-tui/src/app/pane/sizing.rs
 +++ b/crates/hc-tui/src/app/pane/sizing.rs
-@@ -81,15 +81,17 @@ impl Pane {
+@@ -77,15 +77,17 @@ impl Pane {
                      }
                      return;
                  }
@@ -109,10 +147,10 @@ index aa0bd4a..c27447a 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/pane/state.rs b/crates/hc-tui/src/app/pane/state.rs
-index 434f66d..4fbbe5b 100644
+index d57baf3..ae61978 100644
 --- a/crates/hc-tui/src/app/pane/state.rs
 +++ b/crates/hc-tui/src/app/pane/state.rs
-@@ -217,6 +217,17 @@ pub(super) struct Live {
+@@ -216,6 +216,17 @@ pub(super) struct Live {
      pub(super) vt_broken: Option<String>,
  }
  
@@ -130,6 +168,25 @@ index 434f66d..4fbbe5b 100644
  /// The pane's attach state.
  pub(super) enum State {
      /// Nothing selected.
+diff --git a/crates/hc-tui/src/app/relaunch.rs b/crates/hc-tui/src/app/relaunch.rs
+index c27a818..498253b 100644
+--- a/crates/hc-tui/src/app/relaunch.rs
++++ b/crates/hc-tui/src/app/relaunch.rs
+@@ -63,6 +63,14 @@ impl Watch {
+ }
+ 
+ impl App {
++    /// A client that did not restart itself was opened by a person, whose
++    /// window takes the size of what it first shows.
++    pub(crate) fn note_launch(&mut self, env: &Env, pid: u32) {
++        if !crate::restart::is_restart(env, pid) {
++            self.sizing.open_window();
++        }
++    }
++
+     /// Watches the command `HC_TUI_RELAUNCH` names; unset or empty is off.
+     pub(crate) fn set_relaunch(&mut self, env: &Env) {
+         // A relative name would be searched on `PATH` by `exec`, not here.
 diff --git a/crates/hc-tui/src/app/shared_focus.rs b/crates/hc-tui/src/app/shared_focus.rs
 index f257327..0fd0cc1 100644
 --- a/crates/hc-tui/src/app/shared_focus.rs
@@ -144,7 +201,7 @@ index f257327..0fd0cc1 100644
              self.layout_seen = Some(stamp);
          }
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index 88f7668..99f7821 100644
+index a08cb83..d8efe91 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
 @@ -353,8 +353,9 @@ async fn passive_pane_stays_silent_on_resize_and_focus_until_input_then_claims_a
@@ -183,18 +240,53 @@ index 88f7668..99f7821 100644
      app.sizing.authorize_local_geometry();
      term.backend_mut().resize(115, 36);
      draw_now(&mut app, &mut term);
-@@ -1033,3 +1034,6 @@ async fn a_passive_window_that_changed_size_registers_it_on_every_wire() {
- 
+@@ -995,3 +996,6 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
+ }
  #[path = "startup_and_size_tests.rs"]
  mod startup_and_size;
 +
 +#[path = "window_focus_tests.rs"]
 +mod window_focus;
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index 6d018ad..6bebccb 100644
+index 6d018ad..9a56df4 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
-@@ -271,11 +271,16 @@ impl SizingState {
+@@ -45,6 +45,7 @@ pub(super) struct SizingState {
+     claim_next: BTreeSet<String>,
+     local_geometry: bool,
+     local_layout_geometry: bool,
++    just_opened: bool,
+     local_focus_epoch: u64,
+     submitted_epochs: BTreeMap<u64, u64>,
+     pub(super) pending_effect: Option<PendingLocalEffect>,
+@@ -58,6 +59,7 @@ impl SizingState {
+             claim_next: BTreeSet::new(),
+             local_geometry: false,
+             local_layout_geometry: false,
++            just_opened: false,
+             local_focus_epoch: 0,
+             submitted_epochs: BTreeMap::new(),
+             pending_effect: None,
+@@ -97,6 +99,18 @@ impl SizingState {
+         self.local_geometry = true;
+     }
+ 
++    /// A person just opened this window: until it first shows a terminal it
++    /// counts as focused, unless it reports otherwise.
++    pub(super) fn open_window(&mut self) {
++        self.local_geometry = true;
++        self.just_opened = true;
++    }
++
++    /// Whether the window of `open_window` has not shown a terminal yet.
++    pub(super) fn just_opened(&self) -> bool {
++        self.just_opened
++    }
++
+     /// Explicit local layout mutation on the focused tab (split, ratio drag,
+     /// zoom, or local close). Authorizes sizing the visible panes of that tab
+     /// once the write settles.
+@@ -271,11 +285,16 @@ impl SizingState {
      }
  
      /// Per-pane sizing and new-lease open intent for one visible tiled pane.
@@ -211,7 +303,7 @@ index 6d018ad..6bebccb 100644
          view: &View,
      ) -> (SizeIntent, OpenIntent) {
          if settling {
-@@ -289,7 +294,8 @@ impl SizingState {
+@@ -289,7 +308,8 @@ impl SizingState {
              let lagged = std::mem::take(&mut size.holder_lags);
              self.local_geometry || lagged || size.requested != alloc
          });
@@ -221,7 +313,7 @@ index 6d018ad..6bebccb 100644
          if claim {
              self.record_claimed(id, alloc, view);
              (SizeIntent::Claim, OpenIntent::LOCAL)
-@@ -307,9 +313,11 @@ impl SizingState {
+@@ -307,9 +327,12 @@ impl SizingState {
  
      /// Consumes geometry authorization after a settled draw pass once no
      /// creation focus is still waiting to land.
@@ -232,23 +324,24 @@ index 6d018ad..6bebccb 100644
          if !settling && !self.awaits_creation() {
 -            self.local_geometry = false;
 +            self.local_geometry &= !shown;
++            self.just_opened &= !shown;
              self.local_layout_geometry = false;
          }
      }
 diff --git a/crates/hc-tui/src/app/tiled_geometry.rs b/crates/hc-tui/src/app/tiled_geometry.rs
-index 8b66523..7ec7b6f 100644
+index db59b7f..5b259b9 100644
 --- a/crates/hc-tui/src/app/tiled_geometry.rs
 +++ b/crates/hc-tui/src/app/tiled_geometry.rs
-@@ -56,6 +56,8 @@ impl App {
+@@ -60,6 +60,8 @@ impl App {
          // must not resize panes the confirmed layout will cover. Geometry
          // still draws; size claims wait for the write to settle.
          let settling = self.pending_actions > 0;
-+        let window_focused = self.outer_focused == Some(true);
++        let window_focused = self.outer_focused.unwrap_or(self.sizing.just_opened());
 +        let mut shown = false;
          self.sizing
              .sync_ownership(&self.pane, &self.size_leases, &self.view);
          for info in infos {
-@@ -64,9 +66,13 @@ impl App {
+@@ -68,9 +70,13 @@ impl App {
                  .map(|pane| pane_geometry::inner_for(pane, &info, self.shell.pane_scrollbars).0)
                  .unwrap_or_else(|| crate::chrome::panes::pane_inner_rect(info.rect, info.borders));
              let (cols, rows) = (inner.width.max(1), inner.height.max(1));
@@ -265,7 +358,7 @@ index 8b66523..7ec7b6f 100644
              if info.is_focused && !settling {
                  self.pane.allocate(cols, rows, alloc_intent);
              }
-@@ -76,6 +82,7 @@ impl App {
+@@ -80,6 +86,7 @@ impl App {
              if info.id.is_empty() || self.view.inventory.get(&info.id).is_none() {
                  continue;
              }
@@ -273,7 +366,7 @@ index 8b66523..7ec7b6f 100644
              // A new lease takes its size from this layout, which isn't final
              // while a write is in flight. Opened now, it would attach at the
              // default size and, as the newest typing viewer, resize the program.
-@@ -98,7 +105,7 @@ impl App {
+@@ -102,7 +109,7 @@ impl App {
                  lease.allocate(cols, rows, alloc_intent);
              }
          }
@@ -284,10 +377,10 @@ index 8b66523..7ec7b6f 100644
              lease.on_view(&self.view);
 diff --git a/crates/hc-tui/src/app/window_focus_tests.rs b/crates/hc-tui/src/app/window_focus_tests.rs
 new file mode 100644
-index 0000000..2b9a7bd
+index 0000000..76bb72a
 --- /dev/null
 +++ b/crates/hc-tui/src/app/window_focus_tests.rs
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,341 @@
 +//! The outer window that has the focus decides the size of what it shows.
 +use super::*;
 +use std::time::Duration;
@@ -478,10 +571,21 @@ index 0000000..2b9a7bd
 +
 +#[tokio::test]
 +async fn a_window_that_reports_its_focus_before_the_terminals_arrive_sizes_them() {
++    let mut active = claims_on_arrival(|app| {
++        app.on_input(UiEvent::Focus(true), 120);
++    })
++    .await;
++    // The program hears about the focus the window already had.
++    assert_eq!(read_kind(&mut active, Kind::Focus).await.payload, [1]);
++}
++
++/// Draws a client without terminals, after `before`, then lets one arrive and
++/// expects its size to be claimed. Returns the typing wire of that terminal.
++async fn claims_on_arrival(before: impl FnOnce(&mut App)) -> testcore::FakeCore {
 +    let (mut app, mut requests) = test_app(vec![]);
 +    let mut term = Terminal::new(TestBackend::new(120, 40)).expect("a test terminal");
 +    app.reconcile_published_view();
-+    app.on_input(UiEvent::Focus(true), 120);
++    before(&mut app);
 +    draw_now(&mut app, &mut term);
 +    app.view
 +        .inventory_mut()
@@ -500,53 +604,248 @@ index 0000000..2b9a7bd
 +        asked.payload,
 +        [cols.to_le_bytes(), rows.to_le_bytes()].concat()
 +    );
-+    // The program hears about the focus the window already had.
-+    assert_eq!(read_kind(&mut active, Kind::Focus).await.payload, [1]);
++    active
++}
++
++#[tokio::test]
++async fn losing_the_focus_ends_a_press_and_gaining_it_or_a_resize_claims_the_sizes() {
++    let mut desk = Desk::new().await;
++    desk.claimed().await;
++    let press = |desk: &mut Desk| {
++        let row = desk.app.hit_map.workspaces[0].rect;
++        desk.app.on_mouse(input::MouseInput {
++            kind: input::MouseEventKind::Down(input::MouseButton::Left),
++            col: row.x + 3,
++            row: row.y,
++            mods: hc_vt::Mods::NONE,
++            sgr_position: None,
++        });
++        assert!(desk.app.workspace_press.is_some());
++    };
++    press(&mut desk);
++    desk.input(UiEvent::Focus(false));
++    assert!(desk.app.workspace_press.is_none());
++    assert!(
++        desk.claimed().await.is_empty(),
++        "a lost focus claims nothing"
++    );
++
++    desk.input(UiEvent::Focus(true));
++    assert_eq!(desk.claimed().await, ["t1", "t2"]);
++
++    desk.taken_away("t1", (90, 20)).await;
++    desk.taken_away("t2", (90, 20)).await;
++    press(&mut desk);
++    desk.term = Terminal::new(TestBackend::new(100, 30)).expect("a test terminal");
++    desk.input(UiEvent::Resize {
++        cols: 100,
++        rows: 30,
++    });
++    assert!(desk.app.workspace_press.is_none());
++    assert_eq!(desk.claimed().await, ["t1", "t2"]);
++}
++
++const PID: u32 = 4242;
++
++/// The environment of a process that `restarted` says restarted itself.
++fn launched(restarted: Option<u32>) -> hc_proto::endpoint::Env {
++    restarted
++        .map(|pid| ("HC_TUI_RESTARTED".into(), pid.to_string().into()))
++        .into_iter()
++        .collect()
++}
++
++/// A desk whose window a person just opened.
++async fn opened() -> Desk {
++    let mut desk = Desk::new().await;
++    desk.app.note_launch(&launched(None), PID);
++    desk
++}
++
++/// Resizes the window: the next event that would claim in a focused one.
++fn resize(desk: &mut Desk) {
++    desk.term = Terminal::new(TestBackend::new(100, 30)).expect("a test terminal");
++    desk.input(UiEvent::Resize {
++        cols: 100,
++        rows: 30,
++    });
++}
++
++#[tokio::test]
++async fn a_window_just_opened_claims_what_it_first_shows_once() {
++    let mut desk = opened().await;
++    assert_eq!(desk.claimed().await, ["t1", "t2"]);
++    // Somebody else takes over, and this window never heard of its focus.
++    desk.taken_away("t1", (90, 20)).await;
++    desk.taken_away("t2", (90, 20)).await;
++    resize(&mut desk);
++    assert!(desk.claimed().await.is_empty());
++}
++
++#[tokio::test]
++async fn a_window_that_reported_no_focus_before_showing_anything_claims_nothing() {
++    let mut desk = opened().await;
++    desk.input(UiEvent::Focus(false));
++    assert!(desk.claimed().await.is_empty());
++}
++
++#[tokio::test]
++async fn a_client_that_restarted_itself_claims_nothing() {
++    let mut desk = Desk::new().await;
++    desk.app.note_launch(&launched(Some(PID)), PID);
++    assert!(desk.claimed().await.is_empty());
++    resize(&mut desk);
++    assert!(desk.claimed().await.is_empty());
++}
++
++#[tokio::test]
++async fn a_client_started_from_a_restarted_one_counts_as_opened() {
++    let mut desk = Desk::new().await;
++    desk.app.note_launch(&launched(Some(PID - 1)), PID);
++    assert_eq!(desk.claimed().await, ["t1", "t2"]);
++}
++
++#[tokio::test]
++async fn a_core_that_restarted_is_not_claimed_again() {
++    let mut desk = opened().await;
++    desk.claimed().await;
++    desk.taken_away("t1", (90, 20)).await;
++    desk.taken_away("t2", (90, 20)).await;
++    desk.app.view.core.as_mut().expect("a core").id = "id-host-b".into();
++    desk.app.reconcile_published_view();
++    resize(&mut desk);
++    let claims = desk.claimed().await;
++    assert!(claims.is_empty(), "{claims:?}");
++}
++
++#[tokio::test]
++async fn a_window_opened_before_its_terminals_arrive_claims_them() {
++    claims_on_arrival(|app| app.note_launch(&launched(None), PID)).await;
++}
+diff --git a/crates/hc-tui/src/cli.rs b/crates/hc-tui/src/cli.rs
+index 4171035..67b43c8 100644
+--- a/crates/hc-tui/src/cli.rs
++++ b/crates/hc-tui/src/cli.rs
+@@ -214,6 +214,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
+ 
+     app.set_operations(rpc);
+     app.set_relaunch(env);
++    app.note_launch(env, std::process::id());
+     apply_endpoint_app(&mut app, endpoint, env);
+ 
+     let backend =
+diff --git a/crates/hc-tui/src/restart.rs b/crates/hc-tui/src/restart.rs
+index e2d19d9..1d01b4e 100644
+--- a/crates/hc-tui/src/restart.rs
++++ b/crates/hc-tui/src/restart.rs
+@@ -2,16 +2,36 @@
+ //! process started with. The caller runs it only after the run loop has
+ //! unwound and the terminal guard has restored the terminal.
+ 
+-use std::ffi::OsString;
++use std::ffi::{OsStr, OsString};
+ use std::io;
+ use std::os::unix::process::CommandExt;
+ use std::path::Path;
+ use std::process::Command;
+ 
++use hc_proto::endpoint::Env;
++
++/// Holds the pid of a process that restarted itself. `exec` keeps the pid, so
++/// a child that inherits the variable does not read as restarted.
++const RESTARTED: &str = "HC_TUI_RESTARTED";
++
++/// Whether process `pid` with `env` came from [`exec_installed`].
++pub fn is_restart(env: &Env, pid: u32) -> bool {
++    env.get(OsStr::new(RESTARTED))
++        .is_some_and(|value| value.to_str() == Some(pid.to_string().as_str()))
++}
++
++fn restart_command(program: &Path, argv: Vec<OsString>) -> Command {
++    let mut command = Command::new(program);
++    command
++        .args(argv)
++        .env(RESTARTED, std::process::id().to_string());
++    command
++}
++
+ /// Replaces this process with `program`; returns only when `exec` fails.
+ pub fn exec_installed(program: &Path, argv: impl IntoIterator<Item = OsString>) -> io::Error {
+     restart_with(program, argv, |program, argv| {
+-        Command::new(program).args(argv).exec()
++        restart_command(program, argv).exec()
+     })
+ }
+ 
+diff --git a/crates/hc-tui/src/restart_tests.rs b/crates/hc-tui/src/restart_tests.rs
+index 0f92684..402eff2 100644
+--- a/crates/hc-tui/src/restart_tests.rs
++++ b/crates/hc-tui/src/restart_tests.rs
+@@ -22,3 +22,17 @@ fn exec_gets_the_installed_path_and_the_original_arguments() {
+         ))
+     );
+ }
++
++#[test]
++fn a_restart_is_known_to_the_process_it_becomes_and_to_no_other() {
++    let command = restart_command(Path::new("/opt/hc-tui"), Vec::new());
++    let env: Env = command
++        .get_envs()
++        .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
++        .collect();
++    let own = std::process::id();
++    assert!(is_restart(&env, own));
++    // A child of this process inherits the variable.
++    assert!(!is_restart(&env, own.wrapping_add(1)));
++    assert!(!is_restart(&Env::default(), own));
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 10b6a26..65695fc 100644
+index b0b7e5a..dc83c07 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
-@@ -191,7 +191,7 @@ moved by then. Size ownership is tracked per terminal automatically: a locally
+@@ -200,7 +200,8 @@ moved by then. Size ownership is tracked per terminal automatically: a locally
  created or claimed terminal follows its pane, whoever changed the layout: this
  client, another one, a headless command or a neighbour that ended. Terminals sized by
  another client and transport recoveries stay passive (`resumed: true`,
 -suppressing standalone `FOCUS(true)`) until the user types or clicks to take control. Already forwarded held-key
-+suppressing standalone `FOCUS(true)`) until the user types, clicks or focuses the window. Already forwarded held-key
++suppressing standalone `FOCUS(true)`) until the user types, clicks or focuses the window; a window just opened counts
++as focused ([runtime](runtime.md)). Already forwarded held-key
  releases can still drain on their original parked input wire. See
  [parity](parity.md) for appearance limitations and the client-local
  acknowledgement/older-stream stall race.
 diff --git a/docs/remote.md b/docs/remote.md
-index 25cffa1..4a413e8 100644
+index 77c5a0c..3d6af54 100644
 --- a/docs/remote.md
 +++ b/docs/remote.md
-@@ -64,7 +64,7 @@ Terminals and agents stay on the server. If you detach (`Ctrl+B q`) or lose the
+@@ -96,7 +96,7 @@ Terminals and agents stay on the server. If you detach (`Ctrl+B q`) or lose the
  can attach again later, from any client. Clients on the same core share workspaces, tabs, splits, and zoom structure
  stored on the core, while each client keeps its own independent focused pane after initial startup and tracks PTY size
  ownership automatically — viewing or resizing a window around a terminal another client is using stays passive until
 -you type or click to take control, with no multi-client configuration required. [Runtime](runtime.md) has the details.
-+you type, click or focus the window to take control, with no multi-client configuration required. [Runtime](runtime.md) has the details.
++you type, click or focus the window to take control, and a window you just opened takes it at once, with no multi-client configuration required. [Runtime](runtime.md) has the details.
  
  ## Pasting text and images
  
 diff --git a/docs/requirements.md b/docs/requirements.md
-index ddafa3f..c732086 100644
+index 3ee0286..f27eb93 100644
 --- a/docs/requirements.md
 +++ b/docs/requirements.md
-@@ -113,6 +113,8 @@ Unofficial. Not affiliated with or endorsed by the Herdr project.
+@@ -122,6 +122,10 @@ Unofficial. Not affiliated with or endorsed by the Herdr project.
      and terminals claimed by human input or explicit take-control resize seamlessly while this
      client owns their size, also when another client changed the shared layout;
      real tab entry, focus or allocation changes may reclaim size;
 +  - the outer window that has the focus decides: gaining it, or resizing the window or switching its tab while it
 +    has it, claims every tiled pane shown (user decision, 2026-12-24);
++  - a window just opened counts as focused until it first shows a terminal, unless it reports a lost focus; a client
++    that restarted itself or reconnected does not;
    - off-tab recent panes display through `observe` wires and keep the size lease they had while visible, so a program
      isn't resized when you switch away and back (user decision, 2026-11-09); peek panes stay strictly `observe`; the worker popup is interactive;
    - when another client owns the size, show a banner and offer "take control";
 diff --git a/docs/runtime.md b/docs/runtime.md
-index dba4294..6b4a3d3 100644
+index 086c713..ce7de26 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -166,8 +166,14 @@ on outer window resizes, sidebar drags, tab switches and layout changes of
+@@ -159,8 +159,19 @@ on outer window resizes, sidebar drags, tab switches and layout changes of
  another client or a headless command, as long as no other client changed their
  size. Terminals owned by another client (or opened passively after startup or
  recovery) attach with `resumed: true`, suppress standalone `FOCUS(true)`, and
@@ -556,23 +855,29 @@ index dba4294..6b4a3d3 100644
 +window has the focus and acts: gaining the focus, a resize of the window or its
 +sidebar, or a switch of the shown tab makes the client claim every tiled pane it
 +shows, once. Having the focus is no claim by itself, because two windows on two
-+computers can both have it. A host terminal that reports no focus changes nothing
-+here, and one that reports only changes, such as kitty, leaves a window that opens
-+with the focus passive until its first key, click or focus change. A foreign size report drops local
-+ownership, so a client without a new focus or input never fights back.
++computers can both have it.
++A window a person just opened counts as focused, since one that reports only
++changes, such as kitty, never says so: the first frame that shows terminals claims
++every tiled pane in it, once, unless the host terminal reported a lost focus before.
++A client that restarted itself into an installed version does not count as opened
++(`HC_TUI_RESTARTED` holds its pid), and neither does a reconnect to the core: idle
++windows elsewhere restart on every update and must not take a size. A host terminal
++that reports no focus changes nothing after that first frame. A foreign size report
++drops local ownership, so a client without a new focus or input never fights back.
  When an active viewer detaches, the remaining viewers restore their size
  automatically. If an authorized allocation change arrives during attach, the
  requested size is synchronized before focus even when another viewer already
 diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
-index f75cfce..329e427 100644
+index a9ef9f4..fece87c 100644
 --- a/docs/troubleshooting.md
 +++ b/docs/troubleshooting.md
-@@ -66,7 +66,7 @@ specific core that you manage yourself.
+@@ -68,7 +68,8 @@ specific core that you manage yourself.
  - **The sidebar has no Git details or agent statuses.** Official `hc` doesn't provide Git details, and agents only show
    a status if they report it through OSC 7501. See [Core compatibility](compatibility.md).
  - **A pane shows a size notice.** Another client, such as herdr-app, may own that terminal's size. Click the notice to
 -  take control.
-+  take control, or focus the window again if it kept the focus while you used the other one.
++  take control, or focus the window again if it kept the focus while you used the other one. A newly opened window takes
++  control by itself; one that restarted after an update does not.
  - **`Ctrl+V` says `No image to paste` or `Image paste unavailable` though you copied an image.** The clipboard read
    needs `wl-paste` under Wayland or `xclip` under X11; install whichever your display uses. When both displays are
    reachable (Wayland with XWayland) both tools are tried, so an image only reachable through X11 still pastes.

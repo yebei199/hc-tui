@@ -7,7 +7,7 @@ token. Clicks, scrolling, tree connectors and the focused background
 follow the taller row. Off by default.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 3404f2e..285412c 100644
+index 06f2e87..65af13b 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -19,7 +19,7 @@ index 3404f2e..285412c 100644
  - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
  - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index b585a03..6056a86 100644
+index 55fdcdd..8a874f5 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -91,6 +91,7 @@ mod sidebar_tab_rows_collapse;
@@ -28,8 +28,8 @@ index b585a03..6056a86 100644
  mod sidebar_tab_rows_worktree;
 +mod sidebar_wrapped_rows;
  mod size_notice_retarget;
- mod sync_output;
- mod update_card;
+ mod ssh_docker_drift_notice;
+ mod ssh_docker_drift_policy;
 diff --git a/crates/hc-tui/src/app/mod_tests/sidebar_wrapped_rows.rs b/crates/hc-tui/src/app/mod_tests/sidebar_wrapped_rows.rs
 new file mode 100644
 index 0000000..01d6372
@@ -494,7 +494,7 @@ index 0000000..ed6e5e8
 +        .collect()
 +}
 diff --git a/crates/hc-tui/src/chrome/agent_rows.rs b/crates/hc-tui/src/chrome/agent_rows.rs
-index 72b4c24..6c71de9 100644
+index 2a435ec..65bdd7d 100644
 --- a/crates/hc-tui/src/chrome/agent_rows.rs
 +++ b/crates/hc-tui/src/chrome/agent_rows.rs
 @@ -82,13 +82,13 @@ pub(crate) enum PanelRow {
@@ -514,7 +514,7 @@ index 72b4c24..6c71de9 100644
              PanelRow::HelperSummary { .. } => 1,
          }
      }
-@@ -405,5 +405,7 @@ pub(super) fn render_helper_summary(
+@@ -401,5 +401,7 @@ pub(super) fn render_helper_summary(
  
  #[path = "agent_row_render.rs"]
  mod row_render;
@@ -523,10 +523,10 @@ index 72b4c24..6c71de9 100644
  pub(crate) use row_render::render_agent_row;
  use row_render::sidebar_status_text;
 diff --git a/crates/hc-tui/src/chrome/agent_tree_fixture.rs b/crates/hc-tui/src/chrome/agent_tree_fixture.rs
-index 704b9ef..46c9762 100644
+index 15d76ab..f5df929 100644
 --- a/crates/hc-tui/src/chrome/agent_tree_fixture.rs
 +++ b/crates/hc-tui/src/chrome/agent_tree_fixture.rs
-@@ -66,7 +66,7 @@ pub(crate) fn entries(snapshot: &ClientShellSnapshot, shell: &ClientShellConfig)
+@@ -79,7 +79,7 @@ pub(crate) fn entries(snapshot: &ClientShellSnapshot, shell: &ClientShellConfig)
  /// `row` drawn in a `width`-wide buffer.
  #[rustfmt::skip]
  pub(crate) fn buffer(row: &AgentRow, shell: &ClientShellConfig, width: u16) -> Buffer {
@@ -537,25 +537,29 @@ index 704b9ef..46c9762 100644
      buffer
 diff --git a/crates/hc-tui/src/chrome/agent_wrap_tests.rs b/crates/hc-tui/src/chrome/agent_wrap_tests.rs
 new file mode 100644
-index 0000000..9a5c1ea
+index 0000000..b0db0d1
 --- /dev/null
 +++ b/crates/hc-tui/src/chrome/agent_wrap_tests.rs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,288 @@
 +//! `[ui.sidebar.agents] wrap_rows`: a row too long for the panel takes a
 +//! second line, and heights, hits, tree lines and scrolling follow it.
 +
 +use crate::chrome::ClientShellConfig;
-+use crate::chrome::agent_tree_fixture::{NEST, config, worker};
++use crate::chrome::agent_folds::AgentFolds;
++use crate::chrome::agent_tree_fixture::{all_expanded, config, worker};
 +use crate::chrome::render::ShellHitMap;
++use crate::chrome::snapshot::ClientShellSnapshot;
 +use crate::chrome::text::display_width;
 +use crate::config::AgentPanelSortConfig::Spaces;
-+use crate::project::project_with_options;
++use crate::project::project;
 +use crate::sidebar::fixture::{agent, view};
 +use hc_proto::terminal::Terminal;
 +use ratatui::{buffer::Buffer, layout::Rect};
 +
 +/// The rows of the panel's own heading, above the list.
 +const HEADING: u16 = 3;
++/// The first line of the list in `spaces` sort.
++const SPACE: &str = " ▾ acme-shop";
 +/// Twelve wide characters: 24 cells.
 +const LONG: &str = "侧边栏长名字折成两行显示";
 +
@@ -565,7 +569,7 @@ index 0000000..9a5c1ea
 +}
 +
 +fn with_agents(text: &str) -> ClientShellConfig {
-+    let mut shell = config(Spaces, false);
++    let mut shell = config(Spaces);
 +    shell.agents = toml::from_str(text).unwrap();
 +    shell
 +}
@@ -622,25 +626,47 @@ index 0000000..9a5c1ea
 +    scrolled(terms, shell, (width, body), "t1", (0, false))
 +}
 +
++/// `panel` with every worker helper unfolded.
++fn expanded(terms: Vec<Terminal>, shell: &ClientShellConfig, size: (u16, u16)) -> Panel {
++    let snapshot = project(&view(terms, vec![]), Some("t1")).snapshot;
++    let helpers = all_expanded(&snapshot);
++    let folds = AgentFolds {
++        expanded_helpers_local: &helpers,
++        ..AgentFolds::empty()
++    };
++    render(&snapshot, shell, size, &folds, (0, false))
++}
++
 +fn scrolled(
 +    terms: Vec<Terminal>,
 +    shell: &ClientShellConfig,
-+    (width, body): (u16, u16),
++    size: (u16, u16),
 +    focused: &str,
++    scroll: (usize, bool),
++) -> Panel {
++    let snapshot = project(&view(terms, vec![]), Some(focused)).snapshot;
++    render(&snapshot, shell, size, &AgentFolds::empty(), scroll)
++}
++
++fn render(
++    snapshot: &ClientShellSnapshot,
++    shell: &ClientShellConfig,
++    (width, body): (u16, u16),
++    folds: &AgentFolds<'_>,
 +    (mut scroll, mut reveal): (usize, bool),
 +) -> Panel {
-+    let snapshot = project_with_options(&view(terms, vec![]), Some(focused), NEST).snapshot;
 +    let area = Rect::new(0, 0, width, HEADING + body);
 +    let mut buffer = Buffer::empty(area);
 +    let mut hits = ShellHitMap::default();
-+    super::render_agent_panel(
++    super::render_agent_panel_with_folds(
 +        &mut buffer,
 +        area,
-+        &snapshot,
++        snapshot,
 +        shell,
-+        &Default::default(),
++        folds,
 +        &mut scroll,
 +        &mut reveal,
++        None,
 +        &mut hits,
 +    );
 +    Panel {
@@ -660,41 +686,44 @@ index 0000000..9a5c1ea
 +    // 13 cells are left for the name: six characters, and no half of a seventh.
 +    assert_eq!(
 +        drawn.lines(),
-+        [" ● 侧边栏长名字", "   折成两行显示", " ● 短名"]
++        [SPACE, " ● 侧边栏长名字", "   折成两行显示", " ● 短名"]
 +    );
-+    assert_eq!(drawn.rows(), [("t1", 0, 2), ("t2", 2, 1)]);
++    assert_eq!(drawn.rows(), [("t1", 1, 2), ("t2", 3, 1)]);
 +    let active = wrapping().palette.active_row_bg;
 +    for x in 0..16 {
-+        for y in 0..2 {
++        for y in 1..3 {
 +            assert_eq!(drawn.buffer[(x, HEADING + y)].bg, active, "({x},{y})");
 +        }
-+        assert_ne!(drawn.buffer[(x, HEADING + 2)].bg, active, "({x},2)");
++        assert_ne!(drawn.buffer[(x, HEADING + 3)].bg, active, "({x},3)");
 +    }
 +}
 +
 +#[test]
 +fn a_row_that_fits_exactly_stays_on_one_line() {
 +    let fits = panel(vec![named("t1", "侧边栏长名字x", 0)], &wrapping(), (16, 6));
-+    assert_eq!(fits.lines(), [" ● 侧边栏长名字x"]);
++    assert_eq!(fits.lines(), [SPACE, " ● 侧边栏长名字x"]);
 +    let over = panel(vec![named("t1", "侧边栏长名字xy", 0)], &wrapping(), (16, 6));
 +    // A Latin word moves down whole.
-+    assert_eq!(over.lines(), [" ● 侧边栏长名字", "   xy"]);
++    assert_eq!(over.lines(), [SPACE, " ● 侧边栏长名字", "   xy"]);
 +}
 +
 +#[test]
 +fn what_would_need_a_third_line_is_ellipsized() {
 +    let name = "给侧边栏的长会话名做折行并且第二行也放不下";
 +    let drawn = panel(vec![named("t1", name, 0)], &wrapping(), (16, 6));
-+    assert_eq!(drawn.lines(), [" ● 给侧边栏的长", "   会话名做折行…"]);
-+    assert_eq!(drawn.rows(), [("t1", 0, 2)]);
++    assert_eq!(
++        drawn.lines(),
++        [SPACE, " ● 给侧边栏的长", "   会话名做折行…"]
++    );
++    assert_eq!(drawn.rows(), [("t1", 1, 2)]);
 +}
 +
 +#[test]
 +fn rows_keep_one_line_unless_asked() {
 +    let shell = with_agents("rows = [['state_icon', 'pane']]\n");
 +    let drawn = panel(vec![named("t1", LONG, 0)], &shell, (16, 6));
-+    assert_eq!(drawn.lines(), [" ● 侧边栏长名字…"]);
-+    assert_eq!(drawn.rows(), [("t1", 0, 1)]);
++    assert_eq!(drawn.lines(), [SPACE, " ● 侧边栏长名字…"]);
++    assert_eq!(drawn.rows(), [("t1", 1, 1)]);
 +}
 +
 +#[test]
@@ -706,9 +735,9 @@ index 0000000..9a5c1ea
 +    let drawn = panel(vec![term], &shell, (20, 6));
 +    assert_eq!(
 +        drawn.lines(),
-+        [" ● 短名", "   two shells still", "   running"]
++        [SPACE, " ● 短名", "   two shells still", "   running"]
 +    );
-+    assert_eq!(drawn.rows(), [("t1", 0, 3)]);
++    assert_eq!(drawn.rows(), [("t1", 1, 3)]);
 +}
 +
 +#[test]
@@ -724,30 +753,30 @@ index 0000000..9a5c1ea
 +        ),
 +        worker(("t3", "task-2"), "t1", Some("working"), "codex", 2),
 +    ];
-+    let drawn = panel(terms, &wrapping(), (20, 8));
++    let drawn = expanded(terms, &wrapping(), (20, 8));
 +    assert_eq!(
 +        drawn.lines(),
 +        [
-+            " ● 给长名字的会话折",
-+            "   成两行",
++            SPACE,
++            " ● 给长名字的会话  ▾",
++            "   折成两行",
 +            " ├ ● 修复侧边栏的连",
 +            " │   接线显示",
 +            " └ ● task-2",
 +        ]
 +    );
-+    assert_eq!(drawn.rows(), [("t1", 0, 2), ("t2", 2, 2), ("t3", 4, 1)]);
++    assert_eq!(drawn.rows(), [("t1", 1, 2), ("t2", 3, 2), ("t3", 5, 1)]);
 +}
 +
 +#[test]
 +fn the_helper_chevron_stays_on_a_wrapped_parents_first_line() {
-+    let mut shell = wrapping();
-+    shell.fold_worker_helpers = true;
++    let shell = wrapping();
 +    let parent = named("t1", "给长名字的会话折成两行", 0);
 +    let blocked = worker(("t2", "task-1"), "t1", Some("blocked"), "codex", 1);
 +    let drawn = panel(vec![parent.clone(), blocked], &shell, (20, 8));
 +    let lines = drawn.lines();
 +    // The chevron's two cells push one more character down.
-+    assert_eq!(lines[..2], [" ● 给长名字的会话  ▸", "   折成两行"]);
++    assert_eq!(lines[..3], [SPACE, " ● 给长名字的会话  ▸", "   折成两行"]);
 +    let toggles = drawn
 +        .hits
 +        .extra
@@ -755,14 +784,14 @@ index 0000000..9a5c1ea
 +        .iter()
 +        .map(|(rect, _, pane)| (*rect, pane.as_str()))
 +        .collect::<Vec<_>>();
-+    assert_eq!(toggles, [(Rect::new(18, HEADING, 2, 1), "t1")]);
++    assert_eq!(toggles, [(Rect::new(18, HEADING + 1, 2, 1), "t1")]);
 +
 +    // A summary row follows the parent's second line.
 +    let hidden = worker(("t2", "task-1"), "t1", Some("working"), "codex", 1);
 +    let drawn = panel(vec![parent, hidden], &shell, (20, 8));
-+    assert!(drawn.lines()[2].ends_with("▸ +1 helper"));
++    assert!(drawn.lines()[3].ends_with("▸ +1 helper"));
 +    let summary = drawn.hits.extra.agent_helper_summaries[0].0;
-+    assert_eq!((summary.y, summary.height), (HEADING + 2, 1));
++    assert_eq!((summary.y, summary.height), (HEADING + 3, 1));
 +}
 +
 +#[test]
@@ -775,16 +804,16 @@ index 0000000..9a5c1ea
 +            named("t4", "短名", 3),
 +        ]
 +    };
-+    // Six lines of rows in a list of four; a row that would be cut is not drawn.
++    // A header and six lines of rows in a list of four; a row that would be cut is not drawn.
 +    let top = panel(terms(), &wrapping(), (16, 4));
-+    assert_eq!(top.rows(), [("t1", 0, 2), ("t2", 2, 1)]);
-+    assert_eq!(top.hits.agent_max_scroll, 1);
++    assert_eq!(top.rows(), [("t1", 1, 2), ("t2", 3, 1)]);
++    assert_eq!(top.hits.agent_max_scroll, 2);
 +
 +    let end = [("t2", 0, 1), ("t3", 1, 2), ("t4", 3, 1)];
 +    let past = scrolled(terms(), &wrapping(), (16, 4), "t1", (99, false));
-+    assert_eq!((past.scroll, past.rows()), (1, end.to_vec()));
++    assert_eq!((past.scroll, past.rows()), (2, end.to_vec()));
 +    let revealed = scrolled(terms(), &wrapping(), (16, 4), "t4", (0, true));
-+    assert_eq!((revealed.scroll, revealed.rows()), (1, end.to_vec()));
++    assert_eq!((revealed.scroll, revealed.rows()), (2, end.to_vec()));
 +}
 +
 +#[test]
@@ -792,13 +821,13 @@ index 0000000..9a5c1ea
 +    let terms = (0..3)
 +        .map(|n| named(&format!("t{}", n + 1), "侧边栏长名字x", n))
 +        .collect();
-+    let drawn = panel(terms, &wrapping(), (16, 2));
-+    assert_eq!(drawn.rows(), [("t1", 0, 2)]);
++    let drawn = panel(terms, &wrapping(), (16, 3));
++    assert_eq!(drawn.rows(), [("t1", 1, 2)]);
 +    assert_eq!(drawn.hits.agents[0].0.width, 15);
 +    assert_eq!(drawn.hits.agent_scrollbar.x, 15);
 +    let lines = drawn.lines();
-+    assert!(lines[0].starts_with(" ● 侧边栏长名字"), "{lines:?}");
-+    assert!(lines[1].starts_with("   x"), "{lines:?}");
++    assert!(lines[1].starts_with(" ● 侧边栏长名字"), "{lines:?}");
++    assert!(lines[2].starts_with("   x"), "{lines:?}");
 +}
 diff --git a/crates/hc-tui/src/chrome/agents.rs b/crates/hc-tui/src/chrome/agents.rs
 index db22814..3c199a1 100644
@@ -879,7 +908,7 @@ index db22814..3c199a1 100644
 +#[path = "agent_wrap_tests.rs"]
 +mod wrap_tests;
 diff --git a/crates/hc-tui/src/chrome/endpoint_agents.rs b/crates/hc-tui/src/chrome/endpoint_agents.rs
-index 467dd33..bed09a1 100644
+index 8522da8..bdc598b 100644
 --- a/crates/hc-tui/src/chrome/endpoint_agents.rs
 +++ b/crates/hc-tui/src/chrome/endpoint_agents.rs
 @@ -158,7 +158,7 @@ pub(super) fn render_expanded_with_compact(
@@ -913,10 +942,10 @@ index 467dd33..bed09a1 100644
          }
      }
 diff --git a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
-index 64e7fd4..6c3ab70 100644
+index a706e12..7e580a0 100644
 --- a/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
 +++ b/crates/hc-tui/src/chrome/sidebar_compact_panels.rs
-@@ -228,7 +228,7 @@ pub(super) fn render_compact_agent_panel(
+@@ -219,7 +219,7 @@ pub(super) fn render_compact_agent_panel(
          agent_scroll,
          hits,
          target,
@@ -1001,12 +1030,12 @@ index 71fc10f..e2d47e1 100644
      }
  }
 diff --git a/docs/sidebar.md b/docs/sidebar.md
-index 78e890c..edf62f3 100644
+index d2645cf..8b24c82 100644
 --- a/docs/sidebar.md
 +++ b/docs/sidebar.md
-@@ -71,6 +71,28 @@ agent row `claude-code · 2 shells still running`, the same as writing
-   their name there.
- - An agent with no message keeps today's text.
+@@ -67,6 +67,28 @@ as writing `rows = [["state_icon", "machine", "workspace", "tab"], ["agent",
+   with the row. Hidden worker rows keep only their name there.
+ - An agent with no message keeps its normal text.
  
 +hc-tui only: `wrap_rows` under `[ui.sidebar.agents]` (default `false`, which
 +keeps one line per row as herdr does). When on, a row of `rows` or

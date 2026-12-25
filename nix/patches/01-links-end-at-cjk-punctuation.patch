@@ -9,7 +9,7 @@ Plain-text file paths may contain CJK letters, so there only quotes,
 brackets, stops, dashes and ellipses end the path.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 3713da0..f885641 100644
+index f85fb88..e2f0919 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
@@ -20,9 +20,9 @@ index 3713da0..f885641 100644
 +
 +- A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 +
- ## 0.1.56 — 2026-12-24
+ ## 0.1.57 — 2026-12-25
  
- ### Fixed
+ ### Added
 diff --git a/crates/hc-tui/src/file_links.rs b/crates/hc-tui/src/file_links.rs
 index 27ae28d..5693bee 100644
 --- a/crates/hc-tui/src/file_links.rs
@@ -219,10 +219,10 @@ index c4963c4..9dff80a 100644
      fn screen_hyperlinks_diff_detects_added_removed_and_changed_uris() {
          let rect = Rect::new(2, 1, 10, 2);
 diff --git a/docs/keys.md b/docs/keys.md
-index 2ca2dc0..e6d323c 100644
+index bedbbfb..85bde45 100644
 --- a/docs/keys.md
 +++ b/docs/keys.md
-@@ -123,11 +123,15 @@ area.
+@@ -144,11 +144,15 @@ area.
  cursor (checking OSC 8 links first and falling back to plain text across soft-wrapped lines):
  
  - **`http://` and `https://` URLs** open directly on the client host via `xdg-open` (Linux) or
@@ -240,7 +240,7 @@ index 2ca2dc0..e6d323c 100644
  
  If there is no link under the cursor, the click keeps its normal pane behavior.
 diff --git a/docs/parity.md b/docs/parity.md
-index e6516bd..92fb6d1 100644
+index b15f8aa..ab1797f 100644
 --- a/docs/parity.md
 +++ b/docs/parity.md
 @@ -595,6 +595,10 @@ Everything else on the compared surfaces still diffs normally.

@@ -9,7 +9,7 @@ Past it, the pane hidden longest loses its images and keeps its text.
 Panes on screen are never touched by that limit.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 04ba2a3..7d78e4f 100644
+index 09a6e74..6d5efb9 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -20,6 +20,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -18,7 +18,7 @@ index 04ba2a3..7d78e4f 100644
  - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 +- Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
- ## 0.1.56 — 2026-12-24
+ ## 0.1.57 — 2026-12-25
  
 diff --git a/crates/hc-tui/src/app/image_budget.rs b/crates/hc-tui/src/app/image_budget.rs
 new file mode 100644
@@ -67,10 +67,10 @@ index 0000000..b9d9485
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index fb4d58d..72880d4 100644
+index 0cc9b83..22778a5 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -160,6 +160,7 @@ impl App {
+@@ -157,6 +157,7 @@ impl App {
              observers: Default::default(),
              size_leases: Default::default(),
              observer_mru: Default::default(),
@@ -79,7 +79,7 @@ index fb4d58d..72880d4 100644
              sizing: sizing::SizingState::new(),
              focus_request_core_id: None,
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 4837445..f5f0528 100644
+index e4b1aca..c12eb11 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -50,6 +50,7 @@ mod global_menu;
@@ -90,7 +90,7 @@ index 4837445..f5f0528 100644
  mod image_paste;
  mod init;
  pub(crate) mod input;
-@@ -237,6 +238,8 @@ pub struct App {
+@@ -247,6 +248,8 @@ pub struct App {
      observers: std::collections::BTreeMap<String, pane::Pane>,
      size_leases: std::collections::BTreeMap<String, pane::Pane>,
      observer_mru: std::collections::VecDeque<String>,
@@ -253,10 +253,10 @@ index 0000000..b6e3db8
 +    assert!(holds_image(&app, "t2"));
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 6056a86..70d1129 100644
+index 8a874f5..eaf5541 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
-@@ -31,6 +31,7 @@ mod focus_request;
+@@ -30,6 +30,7 @@ mod focus_request;
  mod focus_request_gates;
  mod focus_request_reconnect;
  mod global_menu;
@@ -321,10 +321,10 @@ index 22da68f..5e6e84e 100644
      let (mut core1, _) = serve_observer(&mut requests, "t1", 7).await;
      core1
 diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
-index 4d28fd8..23f1b61 100644
+index b8bec0d..cc9baf5 100644
 --- a/crates/hc-tui/src/app/multipane.rs
 +++ b/crates/hc-tui/src/app/multipane.rs
-@@ -178,8 +178,12 @@ impl App {
+@@ -185,8 +185,12 @@ impl App {
          // Off-tab observers pace their DATA onto the shared flush grid;
          // visible ones are rendered surfaces and stay live.
          let visible = self.visible_panes();
@@ -338,7 +338,7 @@ index 4d28fd8..23f1b61 100644
          }
      }
  
-@@ -274,6 +278,9 @@ impl App {
+@@ -281,6 +285,9 @@ impl App {
                  return visible_pane_event(pane, event, now);
              }
              pane.on_event(event, now);
@@ -348,7 +348,7 @@ index 4d28fd8..23f1b61 100644
          }
          false
      }
-@@ -304,13 +311,18 @@ impl App {
+@@ -314,13 +321,18 @@ impl App {
              dirty |= peek.pane.fire_retry(now);
          }
          let visible = self.visible_panes();
@@ -370,7 +370,7 @@ index 4d28fd8..23f1b61 100644
              pane.fire_retry(now);
          }
 diff --git a/crates/hc-tui/src/app/pane/mod.rs b/crates/hc-tui/src/app/pane/mod.rs
-index 1faeb7a..5ece685 100644
+index 724bcd4..3eb5b8b 100644
 --- a/crates/hc-tui/src/app/pane/mod.rs
 +++ b/crates/hc-tui/src/app/pane/mod.rs
 @@ -36,6 +36,7 @@ mod repaint;
@@ -507,11 +507,11 @@ index 0000000..60d2383
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs b/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs
-index 09f4634..3e18b31 100644
+index a80a57b..e86bb41 100644
 --- a/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs
 +++ b/crates/hc-tui/src/app/pane_mouse_graphics_tests.rs
-@@ -155,6 +155,33 @@ async fn a_pane_image_is_uploaded_and_placed_at_the_pane_once() {
-     assert_eq!(frame(&mut app, &mut term), "");
+@@ -198,6 +198,33 @@ async fn a_placeholder_image_is_placed_without_its_placeholder_glyphs() {
+     );
  }
  
 +#[tokio::test]
@@ -545,7 +545,7 @@ index 09f4634..3e18b31 100644
  async fn a_remote_machines_pane_shows_its_image_like_a_local_one() {
      // The picture arrives in the pane's output stream, so where the
 diff --git a/crates/hc-vt/src/ffi/kitty.rs b/crates/hc-vt/src/ffi/kitty.rs
-index bbc734a..bfdcda6 100644
+index e0ef5b1..bb7d6ee 100644
 --- a/crates/hc-vt/src/ffi/kitty.rs
 +++ b/crates/hc-vt/src/ffi/kitty.rs
 @@ -13,9 +13,11 @@ pub type PlacementIterator = *mut c_void;
@@ -560,7 +560,7 @@ index bbc734a..bfdcda6 100644
  
  // GhosttyKittyGraphicsPlacementData.
  pub const PL_IMAGE_ID: i32 = 1;
-@@ -40,6 +42,26 @@ pub const FORMAT_RGBA: i32 = 1;
+@@ -45,6 +47,26 @@ pub const FORMAT_RGBA: i32 = 1;
  // GhosttySysOption.
  pub const SYS_OPT_DECODE_PNG: i32 = 1;
  
@@ -588,11 +588,11 @@ index bbc734a..bfdcda6 100644
  #[repr(C)]
  #[derive(Default)]
 diff --git a/crates/hc-vt/src/graphics.rs b/crates/hc-vt/src/graphics.rs
-index 5a5cd25..7ce4a9d 100644
+index 1dfa5ce..e28671e 100644
 --- a/crates/hc-vt/src/graphics.rs
 +++ b/crates/hc-vt/src/graphics.rs
-@@ -14,8 +14,11 @@ use crate::Error;
- use crate::ffi;
+@@ -16,8 +16,11 @@ use crate::ffi;
+ use crate::placeholders::VirtualPlacement;
  use crate::vt::Vt;
  
 -/// Bytes of image data one pane keeps (all images of one screen).
@@ -605,7 +605,7 @@ index 5a5cd25..7ce4a9d 100644
  /// Largest APC sequence the parser accepts: a direct upload of a big
  /// image arrives as one logical command.
  const APC_MAX_BYTES: usize = 16 * 1024 * 1024;
-@@ -84,19 +87,12 @@ impl Vt {
+@@ -86,19 +89,12 @@ impl Vt {
      /// Accept kitty graphics commands from the program.
      pub fn enable_kitty_graphics(&mut self) -> Result<(), Error> {
          crate::png_decode::install_once();
@@ -630,7 +630,7 @@ index 5a5cd25..7ce4a9d 100644
          }
          // Placement sizes need the terminal's pixel geometry, which a new
          // terminal only learns from a resize with a cell size.
-@@ -117,16 +113,62 @@ impl Vt {
+@@ -119,16 +115,62 @@ impl Vt {
      /// Stop accepting kitty graphics: stored images go and programs see a
      /// terminal without image support again.
      pub fn disable_kitty_graphics(&mut self) -> Result<(), Error> {
@@ -810,10 +810,10 @@ index 07c43ad..b1f1fdf 100644
  fn rgb_upload_keeps_its_three_byte_pixels() {
      let mut vt = graphics_vt();
 diff --git a/docs/runtime.md b/docs/runtime.md
-index af219e2..8da5718 100644
+index 6bfeefd..e94aac8 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -266,10 +266,25 @@ Limits of this first version:
+@@ -278,10 +278,25 @@ Limits of this first version:
  - **No history for a late viewer.** The core keeps no pixels, so a client that attaches later does not see images
    drawn earlier, and each client shows only what it was attached for. With several viewers every one answers and
    draws on its own.
@@ -843,7 +843,7 @@ index af219e2..8da5718 100644
  - **Sizes.** hc-tui always sends a placement with a size in whole cells (`c`, `r`), so an image smaller than one cell
    grows to a cell. A placement cropped at the top is cut by whole cell rows, which ignores a pixel height that is not
    a multiple of the cell height and the placement's `Y` offset. herdr 0.9.5 does the same.
-@@ -279,7 +294,7 @@ Limits of this first version:
+@@ -291,7 +306,7 @@ Limits of this first version:
  - **Equal `z`.** libghostty yields placements in hash order of their image ids. hc-tui gives host ids in that order,
    so two overlapping placements with the same `z` can stack differently from the program's own image ids.
  - **In-flight upload size.** libghostty-vt exposes no limit for the chunks of one upload while they accumulate, nor for

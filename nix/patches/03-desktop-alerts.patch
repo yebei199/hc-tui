@@ -9,7 +9,7 @@ terminal notification and the bell stay as the fallback. Unusable sound
 files are reported as config diagnostics at startup.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index f10ca76..3404f2e 100644
+index dd92a7d..06f2e87 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,8 @@ All notable changes to hc-tui are documented here. The format follows
@@ -295,10 +295,10 @@ index 0000000..f4112c0
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 7df1ecc..fb4d58d 100644
+index 2715acd..0cc9b83 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -306,6 +306,7 @@ impl App {
+@@ -304,6 +304,7 @@ impl App {
              notification_hit: ratatui::layout::Rect::default(),
              notify_backend: crate::terminal_notify::detect_backend(),
              in_tmux: crate::terminal_notify::in_tmux(),
@@ -307,7 +307,7 @@ index 7df1ecc..fb4d58d 100644
              seen_inflight: Default::default(),
              seen_tx,
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 0e4044e..4837445 100644
+index 47cd3ae..e4b1aca 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -49,6 +49,7 @@ pub(crate) use focus_request::FOCUS_DOC_NAME;
@@ -318,7 +318,7 @@ index 0e4044e..4837445 100644
  mod image_paste;
  mod init;
  pub(crate) mod input;
-@@ -507,6 +508,8 @@ pub struct App {
+@@ -519,6 +520,8 @@ pub struct App {
      /// OSC 9/99 backend + tmux wrap, detected once from the env.
      notify_backend: Option<crate::terminal_notify::TerminalNotificationBackend>,
      in_tmux: bool,
@@ -634,10 +634,10 @@ index 0000000..8c7eb9f
 +    assert_eq!(bells(&written), 0);
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 8ad270b..b585a03 100644
+index 4ddf670..55fdcdd 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
-@@ -31,6 +31,7 @@ mod focus_request;
+@@ -30,6 +30,7 @@ mod focus_request;
  mod focus_request_gates;
  mod focus_request_reconnect;
  mod global_menu;
@@ -717,10 +717,10 @@ index f7d1c5c..77ec81a 100644
                  ToastDelivery::Terminal | ToastDelivery::System => {}
              }
 diff --git a/crates/hc-tui/src/app/runtime.rs b/crates/hc-tui/src/app/runtime.rs
-index 3c5ad78..90fc233 100644
+index e081372..d65a2b3 100644
 --- a/crates/hc-tui/src/app/runtime.rs
 +++ b/crates/hc-tui/src/app/runtime.rs
-@@ -322,6 +322,7 @@ impl App {
+@@ -334,6 +334,7 @@ impl App {
                      }
                      None => image_read_done_open = false,
                  },
@@ -729,7 +729,7 @@ index 3c5ad78..90fc233 100644
                      match wake {
                          Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
 diff --git a/crates/hc-tui/src/app/synthesize.rs b/crates/hc-tui/src/app/synthesize.rs
-index e516360..8bb7990 100644
+index bbe707d..44aa591 100644
 --- a/crates/hc-tui/src/app/synthesize.rs
 +++ b/crates/hc-tui/src/app/synthesize.rs
 @@ -10,9 +10,10 @@
@@ -744,7 +744,7 @@ index e516360..8bb7990 100644
  use std::collections::{HashMap, HashSet};
  use std::time::Instant;
  
-@@ -200,18 +201,6 @@ impl App {
+@@ -211,18 +212,6 @@ impl App {
          }
      }
  
@@ -764,7 +764,7 @@ index e516360..8bb7990 100644
          &self,
          term: &hc_proto::terminal::Terminal,
 diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
-index 4f82f5c..e926a12 100644
+index 04a9062..0e25287 100644
 --- a/crates/hc-tui/src/app/wake.rs
 +++ b/crates/hc-tui/src/app/wake.rs
 @@ -54,7 +54,8 @@ pub(super) async fn recv_event(
@@ -778,10 +778,10 @@ index 4f82f5c..e926a12 100644
      /// A UI event — key, text, paste, resize, focus or mouse.
      Input,
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index 823521e..7fd273d 100644
+index 090c550..e64f5e5 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
-@@ -200,7 +200,7 @@ pub struct ClientShellConfig {
+@@ -187,7 +187,7 @@ pub struct ClientShellConfig {
      /// `[ui.toast.clipboard]` — the copied-to-clipboard card.
      pub clipboard_toast_enabled: bool,
      pub clipboard_toast_position: crate::config::ToastClipboardPosition,
@@ -1199,13 +1199,13 @@ index 0000000..a9d2e32
 +    }
 +}
 diff --git a/docs/parity.md b/docs/parity.md
-index 92fb6d1..0e12abb 100644
+index ab1797f..65e8916 100644
 --- a/docs/parity.md
 +++ b/docs/parity.md
-@@ -815,12 +815,15 @@ Everything else on the compared surfaces still diffs normally.
-   visible card/banner, OSC 9/99 bytes and `prefix+o` focus are byte/frame
-   identical; only the trigger evidence is a word diff instead of a server
-   event.
+@@ -818,12 +818,15 @@ Everything else on the compared surfaces still diffs normally.
+   no alert (hc-tui only): some agents report that on every start, while they
+   check a saved sign-in, and go on by themselves. The sidebar still shows it,
+   and `auth` after any other status alerts as usual.
 -- **Notification sound as a host bell.** The reference plays `done.mp3` /
 -  `request.mp3` (or configured paths) through an audio player; hc-tui has no
 -  audio surface and writes a single BEL to the outer terminal per accepted
@@ -1224,7 +1224,7 @@ index 92fb6d1..0e12abb 100644
  - **Terminal bell accounting.** hc's core has no `TerminalBell` message, so
    hc-tui counts BEL bytes inside its VT emulator and forwards them to the
    host in 64-byte chunks. The wire effect is identical to the reference's
-@@ -849,10 +852,14 @@ Everything else on the compared surfaces still diffs normally.
+@@ -852,10 +855,14 @@ Everything else on the compared surfaces still diffs normally.
    through `insert_copy_search_text`, exactly like the reference's Paste
    arm; the image-paste key is also consumed inside copy mode rather
    than pasting into the pane.
@@ -1244,10 +1244,10 @@ index 92fb6d1..0e12abb 100644
    is implemented: a successful nonempty copy shows the `copied to
    clipboard` card at the configured `position` for the reference's fixed
 diff --git a/docs/runtime.md b/docs/runtime.md
-index bc93b09..af219e2 100644
+index 8fea1c6..6bfeefd 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -282,6 +282,37 @@ Limits of this first version:
+@@ -294,6 +294,37 @@ Limits of this first version:
    the number of placements. The 64 MiB limit applies once an image is stored.
  - Scrolling an image out of view frees its upload; scrolling back sends it again.
  

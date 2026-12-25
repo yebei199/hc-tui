@@ -11,19 +11,19 @@ pane at its newest line. Unset, nothing changes. Pictures already drawn in
 panes are not redrawn: the core keeps no pixels.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index e72bfbd..0bcf0a0 100644
+index 8bb881d..4528632 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -15,6 +15,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -13,6 +13,7 @@ All notable changes to hc-tui are documented here. The format follows
+ - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
  - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
  - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
- - Images a program places with kitty's Unicode placeholders, as Claude Code does, are now drawn instead of staying blank. They move with their text and keep their aspect ratio.
 +- hc-tui only: with `HC_TUI_RELAUNCH` set to the installed command, an open client restarts into a newly installed version at a quiet moment. Terminals keep running, but pictures drawn before the restart are gone until the program draws them again. See [runtime](docs/runtime.md#restarting-into-a-newly-installed-version).
  - One-shot popups, worker popups and persistent floating panes now draw the inline images of their program, clipped to their content area. The images go away when the popup closes or the float hides. An open popup also follows changes of the host's colors and cell size.
  
  ### Changed
 diff --git a/README.md b/README.md
-index 116d94e..b8ec992 100644
+index 27ca9a4..af79047 100644
 --- a/README.md
 +++ b/README.md
 @@ -162,6 +162,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
@@ -35,10 +35,10 @@ index 116d94e..b8ec992 100644
        </ul>
      </td>
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 1966c86..8e9c2f9 100644
+index bcd62d1..6faa821 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -252,6 +252,7 @@ impl App {
+@@ -249,6 +249,7 @@ impl App {
              workspace_press: None,
              tab_press: None,
              overlays_seen: 0,
@@ -47,12 +47,12 @@ index 1966c86..8e9c2f9 100644
              tab_dragged: false,
              interaction_core: None,
 diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
-index 42c6a61..5321fc9 100644
+index 8bf154b..3c605b8 100644
 --- a/crates/hc-tui/src/app/input_dispatch.rs
 +++ b/crates/hc-tui/src/app/input_dispatch.rs
-@@ -7,6 +7,7 @@ impl App {
-     /// to a tracking pane return `false`).
+@@ -8,6 +8,7 @@ impl App {
      pub(super) fn on_input(&mut self, ev: UiEvent, width: u16) -> bool {
+         self.sync_core_drift();
          self.settle_startup_focus(&ev);
 +        self.note_user_input(&ev, std::time::Instant::now());
          // While an image read is in flight, terminal-directed input —
@@ -72,10 +72,10 @@ index 65e564a..349fe35 100644
      }
  }
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 8fc0277..a045e4b 100644
+index d929d82..d1a532c 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
-@@ -81,6 +81,7 @@ mod preferences;
+@@ -82,6 +82,7 @@ mod preferences;
  mod presentation;
  mod probe;
  mod reap;
@@ -83,7 +83,7 @@ index 8fc0277..a045e4b 100644
  mod reload;
  mod routing;
  mod runtime;
-@@ -397,6 +398,7 @@ pub struct App {
+@@ -406,6 +407,7 @@ pub struct App {
      tab_press: Option<mouse::TabPress>,
      /// `open_overlays` as of the last turn: a new one ends every press.
      overlays_seen: u16,
@@ -105,7 +105,7 @@ index a3386a8..aa082cb 100644
          .map(|(address, program)| {
              let mut term = crate::sidebar::fixture::agent(address, "idle");
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 14252a3..75b9221 100644
+index 6e802a1..36f2932 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -70,6 +70,7 @@ mod pane_exit_focus;
@@ -474,7 +474,7 @@ index 0000000..c27a818
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
-index 8f884df..a441538 100644
+index fcda71f..e79f26c 100644
 --- a/crates/hc-tui/src/app/wake.rs
 +++ b/crates/hc-tui/src/app/wake.rs
 @@ -167,6 +167,7 @@ impl App {
@@ -504,7 +504,7 @@ index 8f884df..a441538 100644
              && self.pane_mouse_gesture.is_none()
              && self.chrome_drag.is_none()
              && self.active_selection_pane().is_none()
-@@ -383,6 +390,7 @@ impl App {
+@@ -386,6 +393,7 @@ impl App {
              self.tick_waiting(now);
              self.tick_branch(now);
              self.tick_worktree_remove(now);
@@ -513,7 +513,7 @@ index 8f884df..a441538 100644
          if kind.drains() || serviced_pane {
              self.drain_bells();
 diff --git a/crates/hc-tui/src/cli.rs b/crates/hc-tui/src/cli.rs
-index fbc6b37..7144056 100644
+index b9c20c5..4171035 100644
 --- a/crates/hc-tui/src/cli.rs
 +++ b/crates/hc-tui/src/cli.rs
 @@ -213,6 +213,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
@@ -525,10 +525,10 @@ index fbc6b37..7144056 100644
  
      let backend =
 diff --git a/docs/runtime.md b/docs/runtime.md
-index da308e0..382b2ca 100644
+index 971b089..086c713 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -339,6 +339,22 @@ alerts. One that stays silent and exits 0 has handled the alert: hc-tui neither
+@@ -341,6 +341,22 @@ alerts. One that stays silent and exits 0 has handled the alert: hc-tui neither
  program. The programs run on the machine hc-tui runs on, also with `--remote`. They never touch the screen or hold up
  the client.
  

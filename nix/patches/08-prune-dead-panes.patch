@@ -10,7 +10,7 @@ Writers that collide now retry with short random pauses for up to three
 seconds. Eight immediate attempts were not enough for about ten writers.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 28718c5..2dfc73c 100644
+index 4eec2e2..c377829 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -20,6 +20,8 @@ All notable changes to hc-tui are documented here. The format follows
@@ -23,10 +23,10 @@ index 28718c5..2dfc73c 100644
  - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
 diff --git a/crates/hc-tui/src/app/creation.rs b/crates/hc-tui/src/app/creation.rs
-index 9dd7150..82cba05 100644
+index ee6b82e..f532878 100644
 --- a/crates/hc-tui/src/app/creation.rs
 +++ b/crates/hc-tui/src/app/creation.rs
-@@ -422,7 +422,8 @@ impl App {
+@@ -411,7 +411,8 @@ impl App {
                  tab: tab_key.clone(),
                  space: space_key,
                  fallback: crate::structure::Tree::pane("pending-created-terminal"),
@@ -49,7 +49,7 @@ index 5b1e867..1bdb94c 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/shared.rs b/crates/hc-tui/src/app/shared.rs
-index 0ecf156..1e44d40 100644
+index 1348709..e20ea27 100644
 --- a/crates/hc-tui/src/app/shared.rs
 +++ b/crates/hc-tui/src/app/shared.rs
 @@ -263,6 +263,7 @@ impl App {
@@ -149,7 +149,7 @@ index 6f4e6ba..1dbee8b 100644
              tab_id: "a".into(),
              direction: -1,
 diff --git a/crates/hc-tui/src/operations/edit.rs b/crates/hc-tui/src/operations/edit.rs
-index 3054ea9..228f940 100644
+index 20a10c8..6fc18df 100644
 --- a/crates/hc-tui/src/operations/edit.rs
 +++ b/crates/hc-tui/src/operations/edit.rs
 @@ -31,6 +31,9 @@ pub struct Edit {
@@ -162,7 +162,7 @@ index 3054ea9..228f940 100644
      pub change: Change,
  }
  
-@@ -326,13 +329,20 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
+@@ -327,13 +330,20 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
  
  pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
      document.closed.insert(terminal.to_owned(), created_ms);
@@ -186,7 +186,7 @@ index 3054ea9..228f940 100644
              tab.focused = tab
                  .previous
                  .clone()
-@@ -347,14 +357,14 @@ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
+@@ -348,14 +358,14 @@ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
                          .and_then(|r| r.terminals().first().cloned())
                  });
          }
@@ -263,7 +263,7 @@ index edc32fd..2ee5186 100644
                      terminal: String::new(),
                      name: String::new(),
 diff --git a/crates/hc-tui/src/operations/mod.rs b/crates/hc-tui/src/operations/mod.rs
-index 7833c5a..c7ece3c 100644
+index 7108651..dc1b0b4 100644
 --- a/crates/hc-tui/src/operations/mod.rs
 +++ b/crates/hc-tui/src/operations/mod.rs
 @@ -1,10 +1,12 @@
@@ -279,14 +279,14 @@ index 7833c5a..c7ece3c 100644
  mod rebase;
  mod rpc;
  mod rpc_actions;
-@@ -12,6 +14,7 @@ mod worktree;
+@@ -13,6 +15,7 @@ mod worktree;
  mod worktree_submodules;
  
  use crate::structure::Document;
 +pub(crate) use backoff::Backoff;
  pub use edit::{Change, Edit, LocalLayoutEffect, tab_key};
  use hc_proto::{terminal::RunParams, watch::OpenRpc};
- use std::collections::{BTreeMap, BTreeSet};
+ pub use space_order::SpaceMove;
 diff --git a/crates/hc-tui/src/operations/prune.rs b/crates/hc-tui/src/operations/prune.rs
 new file mode 100644
 index 0000000..70dd2dc
@@ -647,7 +647,7 @@ index 0000000..99e0e77
 +    assert!(written.adoptions.contains_key(&alive));
 +}
 diff --git a/crates/hc-tui/src/operations/rpc.rs b/crates/hc-tui/src/operations/rpc.rs
-index 355afae..e0e2fbe 100644
+index fbef370..a423286 100644
 --- a/crates/hc-tui/src/operations/rpc.rs
 +++ b/crates/hc-tui/src/operations/rpc.rs
 @@ -1,3 +1,4 @@
@@ -723,7 +723,7 @@ index 355afae..e0e2fbe 100644
              validate_creation(creation, &document)?;
          }
      }
-@@ -191,9 +202,9 @@ pub(super) async fn run(
+@@ -192,9 +203,9 @@ pub(super) async fn run(
          Action::Edit(edit) => {
              let local_effect = edit.local_effect();
              update_with(client, |mut document| {
@@ -735,7 +735,7 @@ index 355afae..e0e2fbe 100644
                      Ok(document)
                  }
              })
-@@ -204,7 +215,7 @@ pub(super) async fn run(
+@@ -205,7 +216,7 @@ pub(super) async fn run(
              })
          }
          Action::Create(mut creation) => {
@@ -744,7 +744,7 @@ index 355afae..e0e2fbe 100644
                  return Ok(Outcome::Done);
              };
              let raw_space_label = creation.params.labels.get("herdr.space").cloned();
-@@ -222,7 +233,7 @@ pub(super) async fn run(
+@@ -223,7 +234,7 @@ pub(super) async fn run(
              }
              let address = terminal.address.clone();
              let cwd = terminal.cwd.clone();
@@ -753,7 +753,7 @@ index 355afae..e0e2fbe 100644
              match &mut edit.change {
                  Change::Split { terminal: id, .. } | Change::NewTab { terminal: id, .. } => {
                      *id = terminal.address
-@@ -233,34 +244,13 @@ pub(super) async fn run(
+@@ -234,34 +245,13 @@ pub(super) async fn run(
                  Change::NewTab { name, .. } => Some(name.clone()),
                  _ => None,
              };
@@ -794,7 +794,7 @@ index 355afae..e0e2fbe 100644
              })
              .await?;
              written.local_effect = LocalLayoutEffect {
-@@ -434,27 +424,57 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
+@@ -435,27 +425,57 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
      }
  }
  
@@ -855,7 +855,7 @@ index 355afae..e0e2fbe 100644
      super::adoption::prepare(client, creation).await?;
      let current = client
          .doc_get(DocGetParams {
-@@ -463,7 +483,9 @@ async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, Str
+@@ -464,7 +484,9 @@ async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, Str
          })
          .await
          .map_err(|e| e.to_string())?;
@@ -902,11 +902,11 @@ index 0000000..ddf91a3
 +        .collect()
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 9f761f9..8832aec 100644
+index 8f2f182..76695bf 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
-@@ -16,7 +16,8 @@ saved trees, stale/cross-tab members are pruned for display, and closed records
- suppress the matching inventory incarnation.
+@@ -17,7 +17,8 @@ membership. Missing members join saved trees, stale/cross-tab members are pruned
+ for display, and closed records suppress the matching inventory incarnation.
  
  Each edit reads the latest document and uses versioned `doc.set`. Explicit CAS
 -conflicts reread and reapply the intention, up to eight attempts. Concurrent
@@ -915,9 +915,9 @@ index 9f761f9..8832aec 100644
  splits and unrelated opaque fields survive. Split drags carry the original
  topology so a collapsed tree cannot redirect a positional path. On a mismatch,
  the drag checks extra leaves in the saved tree with `terminal.get` on each CAS
-@@ -26,6 +27,18 @@ and failed lookups that do not confirm absence are kept. A confirmed write is
- retained over older watcher publications and fenced to the core ID.
- Shared focus follows subsequent document publications without echo writes.
+@@ -36,6 +37,18 @@ never removed from `spaces`. A list grows by one id for each workspace that was
+ open during some move on its machine and one for each promotion, with no upper
+ bound; ids without a workspace are ignored for display.
  
 +A program that ends by itself leaves its pane in the stored tree. The next edit
 +or creation removes it in the same write.
