@@ -93,6 +93,24 @@ impl TerminalKey {
         self
     }
 
+    /// Text only an input method can have committed. No key was pressed, so
+    /// no release will ever come for it. It arrives in one of two ways:
+    /// - `CSI 0 ; ; <text> u` while the host reports all keys as escape
+    ///   codes. Key code 0 says that no key is behind the text.
+    /// - Plain bytes otherwise, which look like typed ones. A double-width
+    ///   character tells them apart, because no single key types one.
+    pub(crate) fn is_input_method_text(&self) -> bool {
+        let Some(text) = self.text_commit.as_deref() else {
+            return false;
+        };
+        let plain_bytes = self.vt_bytes.first() != Some(&0x1b);
+        self.input.key == Key::Char('\0')
+            || plain_bytes
+                && text
+                    .chars()
+                    .any(|ch| hc_vt::codepoint_width(u32::from(ch)) == 2)
+    }
+
     pub(crate) fn has_physical_identity(&self) -> bool {
         self.physical_identity_hint
     }

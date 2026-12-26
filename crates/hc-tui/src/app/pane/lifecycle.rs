@@ -242,9 +242,9 @@ impl Pane {
 
     /// Takes the screen back from a wire that stays parked, so the pane
     /// that inherits the terminal continues it. A program sends a picture
-    /// once, and a held press (or input-method text, which never gets a
-    /// release) must not take the picture away. The wire keeps a twin: the
-    /// releases it still owes need the keyboard modes, not the pixels.
+    /// once, and a held press must not take the picture away. The wire keeps
+    /// a twin: the releases it still owes need the keyboard modes, not the
+    /// pixels.
     ///
     /// Inside a half-received escape sequence there is no twin; the wire
     /// then keeps the screen and the inheriting pane opens cold.
