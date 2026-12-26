@@ -31,6 +31,7 @@ mod focus_request;
 mod focus_request_gates;
 mod focus_request_reconnect;
 mod global_menu;
+mod held_key_switch;
 mod hidden_images;
 mod host_alerts;
 mod host_images;

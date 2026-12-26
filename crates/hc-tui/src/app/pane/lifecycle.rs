@@ -225,6 +225,7 @@ impl Pane {
                 attach: live.attach,
                 out: live.out,
                 vt,
+                owns_screen: true,
                 pending_input,
                 pending_reply: live.pending_reply,
                 writer_progress: live.writer_progress,
@@ -237,6 +238,34 @@ impl Pane {
             leave_live(&live); // no VT to encode under: park is useless
             None
         }
+    }
+
+    /// Takes the screen back from a wire that stays parked, so the pane
+    /// that inherits the terminal continues it. A program sends a picture
+    /// once, and a held press (or input-method text, which never gets a
+    /// release) must not take the picture away. The wire keeps a twin: the
+    /// releases it still owes need the keyboard modes, not the pixels.
+    ///
+    /// Inside a half-received escape sequence there is no twin; the wire
+    /// then keeps the screen and the inheriting pane opens cold.
+    pub fn reclaim_parked_screen(&mut self, route: u64) {
+        let Some(parked) = self.parked.iter_mut().find(|p| p.route == route) else {
+            return;
+        };
+        if self.vt.is_some() || !parked.owns_screen {
+            return;
+        }
+        let Ok(mut twin) = parked.vt.twin() else {
+            return;
+        };
+        events::seed_host(&mut twin, &self.host);
+        // Seeding the pitch reports a size (mode 2048) nobody asked for.
+        if twin.take_replies().is_err() {
+            return;
+        }
+        self.vt = Some(std::mem::replace(&mut parked.vt, twin));
+        self.vt_current = true;
+        parked.owns_screen = false;
     }
 
     /// A release bound for a parked wire — a press went out on that

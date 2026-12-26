@@ -228,3 +228,29 @@ async fn a_warm_replay_closes_dangling_hyperlinks_on_primary_and_alternate_scree
         "alt warm replay must not inherit hyperlinks from either screen"
     );
 }
+
+/// Claude Code's way to show image 7: a virtual placement, then the
+/// placeholder cells that stand for it.
+const PLACEHOLDER_IMAGE: &[u8] =
+    b"\x1b_Ga=T,U=1,f=32,s=2,v=2,i=7,p=1,c=2,r=1,q=2;/wAA/wD/AP8AAP///////w==\x1b\\";
+const PLACEHOLDER_CELLS: &str =
+    "\x1b[38;2;0;0;7m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[0m";
+
+#[tokio::test]
+async fn a_mode_reset_replay_keeps_images_shown_through_placeholder_cells() {
+    let screen = [
+        b"\x1b[?1049h\x1b[H\x1b[2J",
+        PLACEHOLDER_IMAGE,
+        PLACEHOLDER_CELLS.as_bytes(),
+    ]
+    .concat();
+    let (mut observer, mut rx, mut core, _accept) = warm_observer(&screen).await;
+    assert_eq!(placements(&mut observer), 1);
+    let mut replay = replay(b"");
+    replay.extend_from_slice(b"\x1b[2;1H");
+    replay.extend_from_slice(PLACEHOLDER_CELLS.as_bytes());
+    paint(&mut observer, &mut rx, &mut core, &replay).await;
+
+    assert!(observer.vt().unwrap().kitty_image(7).is_some(), "pixels");
+    assert_eq!(placements(&mut observer), 1);
+}
