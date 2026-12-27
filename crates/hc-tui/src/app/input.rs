@@ -93,12 +93,14 @@ impl TerminalKey {
         self
     }
 
-    /// Text only an input method can have committed. No key was pressed, so
-    /// no release will ever come for it. It arrives in one of two ways:
+    /// Text that an input method committed, as far as the host's bytes can
+    /// tell. No key was pressed, so no release will ever come for it:
     /// - `CSI 0 ; ; <text> u` while the host reports all keys as escape
     ///   codes. Key code 0 says that no key is behind the text.
     /// - Plain bytes otherwise, which look like typed ones. A double-width
-    ///   character tells them apart, because no single key types one.
+    ///   character is taken as committed text. A layout that types one with
+    ///   a single key, such as Japanese kana, sends the same bytes, so the
+    ///   release of such a key is not tracked.
     pub(crate) fn is_input_method_text(&self) -> bool {
         let Some(text) = self.text_commit.as_deref() else {
             return false;
