@@ -16,7 +16,7 @@ The code that builds layout actions moves from the app to `placement`, so
 the client and the commands share it.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 1b26c8c..8bb881d 100644
+index 2f27287..f4da2c2 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -769,7 +769,7 @@ index 1bdb94c..de08782 100644
      /// labels without `herdr.seen`, since the terminal is not new.
      fn submit_keep(
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index e8eedb0..d929d82 100644
+index e1c089c..3c48946 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -10,8 +10,8 @@ mod agent_folds;
@@ -5214,7 +5214,7 @@ index 0000000..2e657e6
 +    scratch.finish().expect("scratch teardown");
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 9ae010e..b0b7e5a 100644
+index 200f9a5..86c43a5 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -38,7 +38,7 @@ open during some move on its machine and one for each promotion, with no upper
@@ -5292,7 +5292,7 @@ index 9ae010e..b0b7e5a 100644
  A floating pane, popup or peek stays with its tab when that agreement renames
  the tab. A client follows the tab's terminals, whichever id they are shown under;
  one started later resolves the id in the float's `hc-tui.owner-tab` label through the
-@@ -137,11 +196,11 @@ startup, then keeps its own independent focus while sharing workspace, tab,
+@@ -169,11 +228,11 @@ startup, then keeps its own independent focus while sharing workspace, tab,
  split, order, and zoom structure. The terminals arrive before the document, so
  the first frame waits up to 50 ms for it. After that the first pane shows, and the
  shared focus replaces it when the document comes, unless the user typed, clicked or
@@ -5349,31 +5349,34 @@ index 9d3141c..971b089 100644
  When an active viewer detaches, the remaining viewers restore their size
  automatically. If an authorized allocation change arrives during attach, the
 diff --git a/skills/hc-tui/SKILL.md b/skills/hc-tui/SKILL.md
-index 08c9155..bf2b7f3 100644
+index 13870a0..6f6cba1 100644
 --- a/skills/hc-tui/SKILL.md
 +++ b/skills/hc-tui/SKILL.md
-@@ -5,8 +5,8 @@ description: "hc-tui (terminal UI for hc): use when the user wants agents or wor
+@@ -5,8 +5,8 @@ description: "Use when working in hc-tui and the user asks to open another agent
  
  # hc-tui: how the person sees your terminals
  
--hc-tui is a terminal client for `hc`. It draws what `hc` runs and has no
--command for agents. Read `hc --skill` before any `hc` command: the installed
-+hc-tui is a terminal client for `hc`. It draws what `hc` runs, and its `layout`
-+commands place terminals for you. Read `hc --skill` before any `hc` command: the installed
- `hc` is the authority for its commands and flags, and this manual adds only what
- hc-tui shows. The herdr-app window has its own manual (`herdr-app --skill`).
- Your address is `$HC_TERMINAL_ID`. `hc-tui --skill` prints the copy that matches
-@@ -17,11 +17,32 @@ A *space* is the terminals that share one `herdr.space` label. A *tab* is one
+-hc-tui is a terminal client for `hc`. It renders what `hc` runs and has no
+-control CLI for agents. Read `hc --skill` before running any `hc` command:
++hc-tui is a terminal client for `hc`. It renders what `hc` runs, and its
++`layout` commands place terminals for you. Read `hc --skill` before running any `hc` command:
+ the installed `hc` binary is the authority for commands, flags, templates,
+ messaging, waits, and recovery; this manual covers only how hc-tui arranges,
+ names, and displays terminals. The desktop window has its own manual
+@@ -19,10 +19,32 @@ same space and tab appear as *panes* side by side.
  
  ## Safe commands
  
--Inspect with `hc ls` and `hc get <t>`. From hc-tui, run only `--version`,
--`--help` and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
-+Inspect with `hc ls`, `hc get <t>` and `hc-tui layout show`. From hc-tui, run only
-+`layout`, `--version`, `--help` and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
- person; inside an hc terminal it stops with `nesting is blocked`. The person's
- client, their core and `hc-tui --upgrade` stay as they are.
- 
+-Inspect with `hc ls` and `hc get <t>`. From `hc-tui`, run only `--version`,
+-`--help`, and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
+-person; inside an hc terminal it stops with `nesting is blocked`. Never stop,
+-restart, or upgrade the person's `hc` core or `hc-tui` unless asked.
++Inspect with `hc ls`, `hc get <t>` and `hc-tui layout show`. From `hc-tui`, run
++only `layout`, `--version`, `--help`, and `--skill`.
++Bare `hc-tui` takes over the terminal and waits for a person; inside an hc
++terminal it stops with `nesting is blocked`. Never stop, restart, or upgrade
++the person's `hc` core or `hc-tui` unless asked.
++
 +## Open, split and name panes
 +
 +When the person asked to see something, `hc-tui layout` puts it where you say.
@@ -5394,16 +5397,31 @@ index 08c9155..bf2b7f3 100644
 +Failures are JSON on stderr: `not_found` means the target is gone, `core_stopped`
 +(exit 3) that no core runs. An error with a `"terminal"` means that program runs:
 +never start it twice. After `timeout` look with `show` before you run it again. Close only terminals you started. Done when `show` lists the pane.
-+
- ## Place a terminal
  
- hc-tui places a terminal by the first rule that fits:
-@@ -47,7 +68,7 @@ agent row in your space, with no tab; the person clicks the row to open it in a
- popup. A child whose parent is gone falls back to its folder space.
+ ## Choose where the agent appears
  
- Layout belongs to the person: the `hc-tui` and `herdr-app` documents hold it.
--Change placement through labels. `herdr.title=<text>` sets the pane title;
-+Never write them; use the `layout` commands or labels. `herdr.title=<text>` sets the pane title;
- `herdr.seen=<n>` is the person's acknowledgement, written by hc-tui only.
+@@ -32,7 +54,7 @@ Match the layout to what the person asked for:
+ |---|---|
+ | Background helper or quick review ("check this for me") | Default child worker: no `herdr.space` label; appears nested under your agent row and opens in a popup, keeping the tab bar clean. |
+ | New tab in the same workspace ("open a new tab with CLI X / model Y to discuss or develop") | Same workspace identity + a new readable `herdr.tab=<name>` (see below). |
+-| Side by side in the current tab ("put it beside me") | Same workspace identity + the caller's existing `herdr.tab` value (auto-split; exact split direction and ratio are layout-managed). |
++| Side by side in the current tab ("put it beside me") | Same workspace identity + the caller's existing `herdr.tab` value (auto-split), or `hc-tui layout run --split <t> right` to choose the direction and ratio. |
  
- ## Run a team in a space
+ ## Open an agent in the same workspace
+ 
+@@ -158,11 +180,12 @@ depends on `herdr-app` and saved layout documents).
+ ## Focus and layout ownership
+ 
+ Layout belongs to the person: never edit the `hc-tui` or `herdr-app` documents
+-directly, and change placement only through labels (`herdr.title=<text>` sets
+-the pane title; `herdr.seen=<n>` is written by hc-tui only).
++directly, and change placement only through the `layout` commands or labels
++(`herdr.title=<text>` sets the pane title; `herdr.seen=<n>` is written by hc-tui
++only).
+ 
+ Do **not** move the person's focus unless they explicitly asked to switch to a
+-terminal. External focus requests use the connected core's `hc-tui-focus`
++terminal; then use `hc-tui layout focus <t>`. External focus requests use the connected core's `hc-tui-focus`
+ document (`docs/layout.md`): each request needs a fresh `id`, applies to every
+ connected hc-tui viewer, and is dropped while locked or covered by an overlay.
+ Prefer targeting an exact terminal address.

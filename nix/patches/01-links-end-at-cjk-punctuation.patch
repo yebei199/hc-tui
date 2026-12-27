@@ -9,7 +9,7 @@ Plain-text file paths may contain CJK letters, so there only quotes,
 brackets, stops, dashes and ellipses end the path.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index f85fb88..e2f0919 100644
+index 3779df3..86664ee 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
@@ -20,7 +20,7 @@ index f85fb88..e2f0919 100644
 +
 +- A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 +
- ## 0.1.57 — 2026-12-25
+ ## 0.1.59 — 2026-12-26
  
  ### Added
 diff --git a/crates/hc-tui/src/file_links.rs b/crates/hc-tui/src/file_links.rs
@@ -219,10 +219,10 @@ index c4963c4..9dff80a 100644
      fn screen_hyperlinks_diff_detects_added_removed_and_changed_uris() {
          let rect = Rect::new(2, 1, 10, 2);
 diff --git a/docs/keys.md b/docs/keys.md
-index bedbbfb..85bde45 100644
+index ae3d2e5..e59219e 100644
 --- a/docs/keys.md
 +++ b/docs/keys.md
-@@ -144,11 +144,15 @@ area.
+@@ -162,11 +162,15 @@ area.
  cursor (checking OSC 8 links first and falling back to plain text across soft-wrapped lines):
  
  - **`http://` and `https://` URLs** open directly on the client host via `xdg-open` (Linux) or

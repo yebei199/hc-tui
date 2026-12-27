@@ -1,26 +1,27 @@
-hc-tui 0.1.57, built from upstream commit [`fc8e727`](https://github.com/followcat/hc-tui/commit/fc8e7279e1889202052bec4a5d935dd955b64d46) (tag `v0.1.57`) plus this fork's changes. They are the patches in [`nix/patches`](https://github.com/yebei199/hc-tui/tree/nix/nix/patches), one per change, and are not in upstream.
+hc-tui 0.1.59, built from upstream commit [`a98a2d6`](https://github.com/followcat/hc-tui/commit/a98a2d6e06f075ba9eae4ffc8b6e94b0eb30e814) (tag `v0.1.59`) plus this fork's changes. They are the patches in [`nix/patches`](https://github.com/yebei199/hc-tui/tree/nix/nix/patches), one per change, and are not in upstream.
+
+**Fixed since `nix-v0.1.57-1`**
+
+- Pictures no longer disappear when you leave a pane after typing in it and come back. Typing Chinese, Japanese or Korean once was enough to lose them, and so was leaving while a key was still down.
+- Each time you left a pane after typing Chinese, Japanese or Korean text in it, its old connection could stay open and answer the program's queries a second time. Such text no longer counts as a key held down.
+
+**New from upstream 0.1.58 and 0.1.59**
+
+- When the program in the focused pane uses the mouse, a `MOUSE` badge appears at the right of the tab bar, and on the borders of splits and popups. Click it, press `Ctrl+B M` (`[keys] toggle_mouse_tracking`) or use the pane's right-click menu to keep the mouse for hc-tui in that pane: dragging selects text and the wheel scrolls back. The same again gives the mouse back to the program.
+- `[ui] show_terminal_id = true` shows the `hc` address of each pane (`t1`) in tabs and on pane borders. Off by default ([#185](https://github.com/followcat/hc-tui/pull/185)).
+- A link a program left open no longer spreads over the whole screen after a tab switch or a soft reset, and kitty no longer highlights unrelated places together when you point at a link.
+- Upstream now has its own Nix flake, which builds from source without this fork's changes ([#184](https://github.com/followcat/hc-tui/pull/184)).
+- The built-in agent skill (`hc-tui --skill`) explains where to open another agent. In this build it also covers `hc-tui layout`.
+
+No setting was renamed or removed. See the upstream releases [0.1.58](https://github.com/followcat/hc-tui/releases/tag/v0.1.58) and [0.1.59](https://github.com/followcat/hc-tui/releases/tag/v0.1.59) for the rest.
 
 **Before you upgrade**
 
-**A window you open now takes the size**, also from a window on another computer, without a key: it counts as focused when it first shows its terminals. A window that restarted itself after an update, or reconnected, does not.
-
-**This one upgrade can move sizes once.** A client of an earlier release that restarts itself into this one (`HC_TUI_RELAUNCH` or the restart button) cannot say that it restarted, so it counts as newly opened and takes the size of what it shows, even when it sits idle on another computer. Type in or focus the window you work in to take it back. Later updates do not do this.
-
-This release also drops the fork's workaround that kept the size of an idle window current on cores without `size_control`. Use it with a core that negotiates `size_control`: [herdr-core `nix-v0.1.23-2`](https://github.com/yebei199/herdr-core/releases/tag/nix-v0.1.23-2), or any core after 0.1.23 that has it. On official herdr-core 0.1.23 or older, as with upstream's own client, a window that is not setting the size (one that restarted, or lost the size to another) keeps the core at the width it last asked for, so when the window that set the size closes, the programs can fall back to that old width.
+Use it with a core that negotiates `size_control`: [herdr-core `nix-v0.1.23-2`](https://github.com/yebei199/herdr-core/releases/tag/nix-v0.1.23-2) or later, or any core after 0.1.23 that has it. On official herdr-core 0.1.23 or older, as with upstream's own client, a window that is not setting the size keeps the core at the width it last asked for, so when the window that set the size closes, the programs can fall back to that old width.
 
 With `size_control`, the core knows an idle window's size at once, but it does not hand the size to anyone by itself: when the window that set it closes and another remains, the programs keep the old size until you type, click or focus a window.
 
-**Now part of upstream 0.1.57**
-
-Dragging workspaces ([#180](https://github.com/followcat/hc-tui/pull/180)), pictures placed with kitty's Unicode placeholders ([#177](https://github.com/followcat/hc-tui/pull/177)) and no alert for an agent's startup sign-in check ([#181](https://github.com/followcat/hc-tui/pull/181)) were this fork's changes and now come from upstream.
-
-**New from upstream 0.1.57**
-
-- The keyboard lock moved from `Ctrl+G` to `Ctrl+B Ctrl+G`, so programs receive `Ctrl+G`. `[keys] toggle_lock = "ctrl+g"` restores the old key ([#179](https://github.com/followcat/hc-tui/pull/179)).
-- These `[ui]` settings are gone and their behavior is always on: `agent_panel_space_headers`, `agent_row_status_message`, `fold_worker_helpers`, `nest_worker_terminals`, `pinned_agents`, `popup_backdrop`, `popup_shadow`. If you had turned one off, it now applies anyway.
-- `--remote ssh+docker://…` connects to an `hc` session inside a Docker container on an SSH host ([#175](https://github.com/followcat/hc-tui/pull/175)).
-
-See the [upstream release](https://github.com/followcat/hc-tui/releases/tag/v0.1.57) for the rest.
+Coming from a release before `nix-v0.1.57-1`, read [its notes](https://github.com/yebei199/hc-tui/releases/tag/nix-v0.1.57-1) too: that version moved the keyboard lock key, removed some `[ui]` settings, and lets a window you open take the size.
 
 **Also added by this fork**
 
@@ -47,7 +48,7 @@ See the [upstream release](https://github.com/followcat/hc-tui/releases/tag/v0.1
 - The archive holds `hc-tui`, `LICENSE` and `NOTICE`. The binary is dynamically linked against glibc and libgcc, for x86_64 Linux.
 - On NixOS, wrap it with `autoPatchelfHook` and `stdenv.cc.cc.lib`. The recipe is the flake on the `nix` branch.
 - Elsewhere, prefer upstream's static musl build: this one needs a glibc as new as nixpkgs' at build time.
-- Check where it was built: `gh attestation verify hc-tui-0.1.57-x86_64-linux-gnu.tar.gz --repo yebei199/hc-tui`.
+- Check where it was built: `gh attestation verify hc-tui-0.1.59-x86_64-linux-gnu.tar.gz --repo yebei199/hc-tui`.
 
 **Known limits and not verified**
 
@@ -57,9 +58,11 @@ See the [upstream release](https://github.com/followcat/hc-tui/releases/tag/v0.1
 - Popups and floating panes keep their old rule: they take the size when they open and when you type in them.
 - The size rules were tried with real clients on herdr-core 0.1.23-1 and 0.1.23-2, with window sizes and focus reports coming from a script, not on two real computers. The restart was tried with `HC_TUI_RELAUNCH`, not with the restart button.
 - Pictures drawn before a relaunch are gone until the program draws them again.
+- A picture still being sent at the moment you leave a pane with a key down is lost.
+- Narrow text from an input method, such as “ or …, can still keep an old connection open after you leave the pane, unless the program asks for every key as an escape code. The pictures stay.
 - The relaunch was tested with a terminal emulator standing in for the host, not on a real kitty or Ghostty window. `--remote` relaunch was tried with a stand-in `ssh`. A relaunch through a real Nix profile link was not tried.
 - `hc-tui --remote <host> layout …` starts a stopped core on that host.
 - After hiding and showing a floating pane, its image returns only when the program draws it again.
 - Images in floating panes and the sound players were tested with stand-ins, not on a real kitty window and not by ear. macOS was not tested.
-- The test suite is not run in this build, which checks only the version output. On NixOS, 12 tests that need commands in `/usr/bin` fail on the patched source as they do on upstream's; the rest pass.
+- The test suite is not run in this build, which checks only the version output. On NixOS, `cargo test` passes on the patched source; the tests that need a real core, sshd or agent are skipped there.
 - Only tested on NixOS.

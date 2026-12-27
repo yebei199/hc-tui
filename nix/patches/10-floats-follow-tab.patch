@@ -7,7 +7,7 @@ tab's terminals. A client started later finds the new id in the layout
 document and ends no float before it has read that document.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 6206c71..1b26c8c 100644
+index 62f0a67..2f27287 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -63,10 +63,10 @@ index cf089c4..f1a48ba 100644
                  .floats
                  .get(&key)
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 8dde191..e8eedb0 100644
+index 6fc41ac..e1c089c 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
-@@ -70,6 +70,7 @@ mod navigator;
+@@ -71,6 +71,7 @@ mod navigator;
  mod notices;
  pub(crate) mod notifications;
  mod notifications_focus;
@@ -210,7 +210,7 @@ index 0000000..5192a74
 +    assert!(!entry.kill_sent);
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index eaf5541..6e802a1 100644
+index 3fae78e..6dcecfe 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -25,6 +25,7 @@ mod float_size;
@@ -341,7 +341,7 @@ index 0000000..2b27a7e
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
-index e6cb6de..1f418d6 100644
+index 4241f06..653732e 100644
 --- a/crates/hc-tui/src/app/popup.rs
 +++ b/crates/hc-tui/src/app/popup.rs
 @@ -381,6 +381,11 @@ impl App {
@@ -399,7 +399,7 @@ index 44722b5..414dab8 100644
  
  #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 diff --git a/docs/layout.md b/docs/layout.md
-index 9999224..9ae010e 100644
+index a1264a9..200f9a5 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -93,6 +93,11 @@ does nothing until a request with a new `id` arrives:

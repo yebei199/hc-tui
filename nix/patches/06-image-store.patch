@@ -9,7 +9,7 @@ Past it, the pane hidden longest loses its images and keeps its text.
 Panes on screen are never touched by that limit.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 09a6e74..6d5efb9 100644
+index fbcace1..6e5dabe 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -20,6 +20,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -18,7 +18,7 @@ index 09a6e74..6d5efb9 100644
  - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 +- Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
- ## 0.1.57 — 2026-12-25
+ ## 0.1.59 — 2026-12-26
  
 diff --git a/crates/hc-tui/src/app/image_budget.rs b/crates/hc-tui/src/app/image_budget.rs
 new file mode 100644
@@ -67,7 +67,7 @@ index 0000000..b9d9485
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 0cc9b83..22778a5 100644
+index 0df47be..4002a6f 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
 @@ -157,6 +157,7 @@ impl App {
@@ -79,7 +79,7 @@ index 0cc9b83..22778a5 100644
              sizing: sizing::SizingState::new(),
              focus_request_core_id: None,
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index e4b1aca..c12eb11 100644
+index 7a778d5..5757ea3 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -50,6 +50,7 @@ mod global_menu;
@@ -90,7 +90,7 @@ index e4b1aca..c12eb11 100644
  mod image_paste;
  mod init;
  pub(crate) mod input;
-@@ -247,6 +248,8 @@ pub struct App {
+@@ -248,6 +249,8 @@ pub struct App {
      observers: std::collections::BTreeMap<String, pane::Pane>,
      size_leases: std::collections::BTreeMap<String, pane::Pane>,
      observer_mru: std::collections::VecDeque<String>,
@@ -253,7 +253,7 @@ index 0000000..b6e3db8
 +    assert!(holds_image(&app, "t2"));
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 8a874f5..eaf5541 100644
+index b292e2b..3fae78e 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -30,6 +30,7 @@ mod focus_request;
@@ -321,10 +321,10 @@ index 22da68f..5e6e84e 100644
      let (mut core1, _) = serve_observer(&mut requests, "t1", 7).await;
      core1
 diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
-index b8bec0d..cc9baf5 100644
+index 00c6b7d..8962ed8 100644
 --- a/crates/hc-tui/src/app/multipane.rs
 +++ b/crates/hc-tui/src/app/multipane.rs
-@@ -185,8 +185,12 @@ impl App {
+@@ -186,8 +186,12 @@ impl App {
          // Off-tab observers pace their DATA onto the shared flush grid;
          // visible ones are rendered surfaces and stay live.
          let visible = self.visible_panes();
@@ -338,7 +338,7 @@ index b8bec0d..cc9baf5 100644
          }
      }
  
-@@ -281,6 +285,9 @@ impl App {
+@@ -282,6 +286,9 @@ impl App {
                  return visible_pane_event(pane, event, now);
              }
              pane.on_event(event, now);
@@ -348,7 +348,7 @@ index b8bec0d..cc9baf5 100644
          }
          false
      }
-@@ -314,13 +321,18 @@ impl App {
+@@ -315,13 +322,18 @@ impl App {
              dirty |= peek.pane.fire_retry(now);
          }
          let visible = self.visible_panes();

@@ -6,7 +6,7 @@ label now comes first everywhere. This differs from herdr 0.9.5 on purpose;
 panes without a label are unchanged.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 65af13b..09a6e74 100644
+index f773869..fbcace1 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -13,6 +13,10 @@ All notable changes to hc-tui are documented here. The format follows
@@ -21,7 +21,7 @@ index 65af13b..09a6e74 100644
  
  - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
 diff --git a/crates/hc-tui/src/app/pane_geometry.rs b/crates/hc-tui/src/app/pane_geometry.rs
-index b1324bb..705af59 100644
+index ac66ae9..ae0ec01 100644
 --- a/crates/hc-tui/src/app/pane_geometry.rs
 +++ b/crates/hc-tui/src/app/pane_geometry.rs
 @@ -140,7 +140,8 @@ pub(crate) fn pane_inner(app: &mut App, cols: u16, rows: u16) -> Rect {
@@ -136,10 +136,10 @@ index 65bdd7d..be4971a 100644
              agent_label,
              terminal_title: naming.pane_and_titles.or(agent.terminal_title.as_deref()),
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index e64f5e5..22c4af1 100644
+index 6f6c875..64bdf3f 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
-@@ -50,6 +50,7 @@ pub(crate) mod navigator;
+@@ -51,6 +51,7 @@ pub(crate) mod navigator;
  pub(crate) mod navigator_render;
  pub(crate) mod notice_render;
  pub mod palette;

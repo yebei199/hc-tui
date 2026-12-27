@@ -6,7 +6,7 @@ now waits up to 50 ms for the document. When it comes later, the shared
 focus still replaces the first pane, unless the user has acted by then.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index c377829..6206c71 100644
+index 994e537..62f0a67 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -18,7 +18,7 @@ index c377829..6206c71 100644
  - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 7aa037e..bcd62d1 100644
+index ef73b20..b5bb52d 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
 @@ -159,6 +159,7 @@ impl App {
@@ -42,10 +42,10 @@ index 14cf438..8bf154b 100644
          // keys, pastes, IME text — queues behind it in order; mouse,
          // resize and focus keep running. Replayed events from the
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index c12eb11..8dde191 100644
+index 5757ea3..6fc41ac 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
-@@ -92,6 +92,7 @@ mod shared;
+@@ -93,6 +93,7 @@ mod shared;
  mod shared_focus;
  mod shell_state;
  mod sizing;
@@ -53,7 +53,7 @@ index c12eb11..8dde191 100644
  mod synthesize;
  mod tab_status;
  mod tiled_geometry;
-@@ -251,6 +252,7 @@ pub struct App {
+@@ -252,6 +253,7 @@ pub struct App {
      /// Image bytes all hidden panes may hold together.
      hidden_image_limit: u64,
      layout_seen: Option<(String, u64)>,
@@ -422,10 +422,10 @@ index 91e1ef2..6d5a778 100644
          connected.expect("the session never connected")
      };
 diff --git a/docs/layout.md b/docs/layout.md
-index 76695bf..9999224 100644
+index 8d19def..a1264a9 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
-@@ -128,8 +128,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus
+@@ -160,8 +160,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus
  cached off-tab LRU panes retain their existing size lease so returning does
  not resize the program. Observers and silent size holders never send human
  input or focus. Each client restores the last shared `document.focus` once at

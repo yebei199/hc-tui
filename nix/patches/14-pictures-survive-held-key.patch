@@ -1,0 +1,580 @@
+fix(graphics): keep pictures when leaving a pane that owes a release
+
+A picture vanished for good when the user left its pane after typing in it
+and came back. A press that still waits for its release keeps the old wire
+open, and the whole VT stayed with that wire. The pane then opened cold from
+the core, which keeps no pictures, and programs send a picture only once.
+Text committed by an input method never gets a release, so typing Chinese,
+Japanese or Korean once was enough.
+
+The old wire needs only the terminal's modes to encode that release. It now
+gets a twin of the VT, made from a libghostty snapshot without scrollback or
+pictures, and the real VT goes to the pane that inherits the terminal.
+
+A half-received escape sequence cannot be encoded in a snapshot. The wire
+then keeps the VT and the pane opens cold as before.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2047f8c..92cad2d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -30,6 +30,7 @@ All notable changes to hc-tui are documented here. The format follows
+ - A client that starts opens on the shared focus again, also when the terminal list arrives before the layout document. It used to open on the first workspace.
+ - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
+ - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
++- Pictures no longer disappear when you leave a pane after typing in it. When a press was still waiting for its release, the whole screen stayed with the old connection and the pane was rebuilt from the core, which keeps no pictures. Text committed by an input method never gets a release, so typing Chinese, Japanese or Korean once was enough. A picture still being sent at the moment you leave such a pane is lost as before.
+ 
+ ## 0.1.59 — 2026-12-26
+ 
+diff --git a/crates/hc-tui/src/app/mod_tests/held_key_switch.rs b/crates/hc-tui/src/app/mod_tests/held_key_switch.rs
+new file mode 100644
+index 0000000..90fe928
+--- /dev/null
++++ b/crates/hc-tui/src/app/mod_tests/held_key_switch.rs
+@@ -0,0 +1,134 @@
++//! Leaving a pane while one of its presses still waits for a release. The
++//! old wire stays open to deliver that release, but the screen, and with it
++//! the pictures the program sent only once, belongs to the pane on screen.
++//! Text committed by an input method never gets a release at all.
++
++use super::pane_cache::{drive_until, next_attach, serve, visit, with_openers};
++use super::*;
++use crate::testcore;
++use hc_proto::frame::Kind;
++
++/// All kitty key flags, a 2x2 RGBA image over 4x2 cells, then text.
++const PICTURE: &[u8] = b"\x1b[?9001l\x1b[=31u\
++\x1b_Ga=T,f=32,s=2,v=2,i=7,c=4,r=2,q=2;/wAA/wD/AP8AAP///////w==\x1b\\\r\ncaption";
++/// The screen-only replay the core sends for a warm attach: no pixels.
++const WARM: &[u8] = b"\x18\x1b[!p\x1b[H\x1b[2J\r\ncaption\x1b[?9001l";
++
++fn holds_picture(app: &App, id: &str) -> bool {
++    app.displayed_pane(id)
++        .and_then(|pane| pane.vt_ref())
++        .is_some_and(|vt| vt.kitty_image_info(7).is_some())
++}
++
++/// t1 shows the picture and has the focus; `key` was typed into it.
++async fn picture_with_press(
++    key: char,
++) -> (
++    App,
++    mpsc::Receiver<(testcore::FakeCore, hc_proto::terminal::AttachParams)>,
++    testcore::FakeCore,
++) {
++    let mut app = app_with(&["t1", "t2"]);
++    app.host_kitty_graphics = Some(true);
++    app.shell.kitty_graphics = true;
++    app.host_reports_key_releases = true;
++    let mut requests = with_openers(&mut app);
++    app.pane.set_kitty_graphics(true);
++    visit(&mut app, "t1");
++    let (core, params) = next_attach(&mut app, &mut requests).await;
++    let mut core = serve(core, &params, 1).await;
++    core.send_stream(1, Kind::Data, PICTURE).await;
++    drive_until(&mut app, |app| holds_picture(app, "t1")).await;
++    let press = input::TerminalKey::new(hc_vt::KeyInput {
++        key: hc_vt::Key::Char(key),
++        mods: hc_vt::Mods::default(),
++        action: hc_vt::Action::Press,
++    })
++    .with_text_commit()
++    .with_vt_bytes(key.to_string().into_bytes());
++    app.on_key(press, 80);
++    (app, requests, core)
++}
++
++fn release_x(app: &mut App) {
++    let release = input::TerminalKey::new(hc_vt::KeyInput {
++        key: hc_vt::Key::Char('x'),
++        mods: hc_vt::Mods::default(),
++        action: hc_vt::Action::Release,
++    });
++    app.on_key(release, 80);
++}
++
++async fn a_picture_survives_leaving_after(key: char) {
++    let (mut app, mut requests, _original) = picture_with_press(key).await;
++    visit(&mut app, "t2");
++    assert!(holds_picture(&app, "t1"), "handed over with the screen");
++
++    // Its new wire repaints the text only, and the picture stays.
++    let mut observer = loop {
++        let (core, params) = next_attach(&mut app, &mut requests).await;
++        if params.terminal == "t1" {
++            assert_eq!(params.history, 0, "the screen is continued");
++            break serve(core, &params, 2).await;
++        }
++    };
++    observer.send_stream(2, Kind::Data, WARM).await;
++    drive_until(&mut app, |app| app.observers["t1"].has_fresh_paint()).await;
++    assert!(holds_picture(&app, "t1"), "kept through the repaint");
++}
++
++#[tokio::test]
++async fn a_picture_survives_leaving_a_pane_with_a_key_held_down() {
++    a_picture_survives_leaving_after('x').await;
++}
++
++#[tokio::test]
++async fn a_picture_survives_leaving_a_pane_after_input_method_text() {
++    a_picture_survives_leaving_after('你').await;
++}
++
++#[tokio::test]
++async fn a_picture_survives_coming_back_before_the_key_is_let_go() {
++    let (mut app, mut requests, _original) = picture_with_press('x').await;
++    let wire = app.pane.generation();
++    visit(&mut app, "t2");
++    visit(&mut app, "t1");
++    assert!(app.pane.parked_has(wire), "the press still owes a release");
++    // The old wire closes while t1 waits for its screen: its twin is not it.
++    release_x(&mut app);
++    assert!(!app.pane.parked_has(wire));
++
++    let mut unserved = Vec::new();
++    let mut active = loop {
++        let (core, params) = next_attach(&mut app, &mut requests).await;
++        if params.terminal == "t1" && !params.observe {
++            assert_eq!(params.history, 0, "the screen is continued");
++            break serve(core, &params, 3).await;
++        }
++        unserved.push(core);
++    };
++    active.send_stream(3, Kind::Data, WARM).await;
++    drive_until(&mut app, |app| app.pane.has_fresh_paint()).await;
++    assert!(holds_picture(&app, "t1"));
++}
++
++#[tokio::test]
++async fn the_release_owed_to_the_left_pane_still_uses_its_keyboard_mode() {
++    let (mut app, _requests, mut original) = picture_with_press('x').await;
++    let wire = app.pane.generation();
++    visit(&mut app, "t2");
++    assert!(app.pane.parked_has(wire), "the press still owes a release");
++    release_x(&mut app);
++    let release = tokio::time::timeout(testcore::DEADLINE, async {
++        loop {
++            let frame = original.read_stream(1).await;
++            // The press itself, `CSI 120 ; ; 120 u`, comes first.
++            if frame.kind == Kind::Data && frame.payload.ends_with(b":3u") {
++                return frame.payload;
++            }
++        }
++    })
++    .await
++    .expect("the release reaches the wire that took the press");
++    assert_eq!(release, b"\x1b[120;1:3u");
++}
+diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
+index 17eab4e..40ebed5 100644
+--- a/crates/hc-tui/src/app/mod_tests/mod.rs
++++ b/crates/hc-tui/src/app/mod_tests/mod.rs
+@@ -31,6 +31,7 @@ mod focus_request;
+ mod focus_request_gates;
+ mod focus_request_reconnect;
+ mod global_menu;
++mod held_key_switch;
+ mod hidden_images;
+ mod host_alerts;
+ mod host_images;
+diff --git a/crates/hc-tui/src/app/pane/cache_tests.rs b/crates/hc-tui/src/app/pane/cache_tests.rs
+index f1662a3..9ec4d67 100644
+--- a/crates/hc-tui/src/app/pane/cache_tests.rs
++++ b/crates/hc-tui/src/app/pane/cache_tests.rs
+@@ -289,3 +289,24 @@ async fn a_warm_attach_whose_screen_never_arrives_reopens_cold() {
+     paint(&mut pane, &mut rx, &mut core2, b"cold screen").await;
+     assert!(vt_text(&mut pane).contains("cold screen"));
+ }
++
++#[tokio::test]
++async fn the_twin_left_on_a_parked_wire_owes_no_size_report() {
++    let (mut pane, mut rx, mut accept) = rig();
++    pane.set_kitty_graphics(true);
++    pane.set_host_facts(HostFacts {
++        cell_px: Some((9, 18)),
++        ..Default::default()
++    });
++    pane.want(Some(spec(Role::Active)));
++    let mut core = serve(&mut accept, true).await;
++    step_until_live(&mut pane, &mut rx).await;
++    paint(&mut pane, &mut rx, &mut core, b"\x1b[?2048hscreen").await;
++
++    let route = pane.park_outgoing().unwrap();
++    pane.reclaim_parked_screen(route);
++    let parked = &mut pane.parked[0];
++    assert!(!parked.owns_screen, "a twin took the screen's place");
++    assert!(parked.vt.mode(2048).unwrap());
++    assert_eq!(parked.vt.take_replies().unwrap(), b"");
++}
+diff --git a/crates/hc-tui/src/app/pane/close.rs b/crates/hc-tui/src/app/pane/close.rs
+index c2cd9ae..ac77565 100644
+--- a/crates/hc-tui/src/app/pane/close.rs
++++ b/crates/hc-tui/src/app/pane/close.rs
+@@ -27,6 +27,7 @@ impl Pane {
+             attach,
+             out,
+             vt,
++            owns_screen,
+             mut pending_input,
+             pending_reply,
+             writer_progress: _,
+@@ -45,9 +46,10 @@ impl Pane {
+         // feeding: the VT is the terminal's last live screen. Hand it
+         // back so the observer inheriting this terminal continues it
+         // (`take_retained`) instead of replaying history. A pane that
+-        // already serves another terminal keeps its own screen.
++        // already serves another terminal keeps its own screen, and a wire
++        // whose screen was reclaimed has only a twin without pictures.
+         let inherits = self.target().is_none_or(|target| target == terminal);
+-        if inherits && self.vt.is_none() {
++        if inherits && owns_screen && self.vt.is_none() {
+             self.vt = Some(vt);
+             self.vt_current = true;
+         }
+diff --git a/crates/hc-tui/src/app/pane/lifecycle.rs b/crates/hc-tui/src/app/pane/lifecycle.rs
+index 67f9489..168e2c5 100644
+--- a/crates/hc-tui/src/app/pane/lifecycle.rs
++++ b/crates/hc-tui/src/app/pane/lifecycle.rs
+@@ -225,6 +225,7 @@ impl Pane {
+                 attach: live.attach,
+                 out: live.out,
+                 vt,
++                owns_screen: true,
+                 pending_input,
+                 pending_reply: live.pending_reply,
+                 writer_progress: live.writer_progress,
+@@ -239,6 +240,34 @@ impl Pane {
+         }
+     }
+ 
++    /// Takes the screen back from a wire that stays parked, so the pane
++    /// that inherits the terminal continues it. A program sends a picture
++    /// once, and a held press (or input-method text, which never gets a
++    /// release) must not take the picture away. The wire keeps a twin: the
++    /// releases it still owes need the keyboard modes, not the pixels.
++    ///
++    /// Inside a half-received escape sequence there is no twin; the wire
++    /// then keeps the screen and the inheriting pane opens cold.
++    pub fn reclaim_parked_screen(&mut self, route: u64) {
++        let Some(parked) = self.parked.iter_mut().find(|p| p.route == route) else {
++            return;
++        };
++        if self.vt.is_some() || !parked.owns_screen {
++            return;
++        }
++        let Ok(mut twin) = parked.vt.twin() else {
++            return;
++        };
++        events::seed_host(&mut twin, &self.host);
++        // Seeding the pitch reports a size (mode 2048) nobody asked for.
++        if twin.take_replies().is_err() {
++            return;
++        }
++        self.vt = Some(std::mem::replace(&mut parked.vt, twin));
++        self.vt_current = true;
++        parked.owns_screen = false;
++    }
++
+     /// A release bound for a parked wire — a press went out on that
+     /// attach before the pane switched away. `false` when no parked
+     /// route matches: the caller falls back to the live wire (a press
+diff --git a/crates/hc-tui/src/app/pane/state.rs b/crates/hc-tui/src/app/pane/state.rs
+index ae61978..9c6dd5b 100644
+--- a/crates/hc-tui/src/app/pane/state.rs
++++ b/crates/hc-tui/src/app/pane/state.rs
+@@ -286,6 +286,9 @@ pub(super) struct Parked {
+     /// The live VT for this wire — fed parked DATA so releases encode
+     /// under the program's current modes.
+     pub(super) vt: Vt,
++    /// `vt` is still the terminal's screen, not the twin
++    /// `reclaim_parked_screen` left in its place.
++    pub(super) owns_screen: bool,
+     /// Input accepted but held behind a Full writer — close drains it
+     /// in order before the wire drops; bounded like a live queue.
+     pub(super) pending_input: VecDeque<Out>,
+diff --git a/crates/hc-tui/src/app/pane/warm_modes_tests.rs b/crates/hc-tui/src/app/pane/warm_modes_tests.rs
+index f7badaf..8fa699d 100644
+--- a/crates/hc-tui/src/app/pane/warm_modes_tests.rs
++++ b/crates/hc-tui/src/app/pane/warm_modes_tests.rs
+@@ -228,3 +228,29 @@ async fn a_warm_replay_closes_dangling_hyperlinks_on_primary_and_alternate_scree
+         "alt warm replay must not inherit hyperlinks from either screen"
+     );
+ }
++
++/// Claude Code's way to show image 7: a virtual placement, then the
++/// placeholder cells that stand for it.
++const PLACEHOLDER_IMAGE: &[u8] =
++    b"\x1b_Ga=T,U=1,f=32,s=2,v=2,i=7,p=1,c=2,r=1,q=2;/wAA/wD/AP8AAP///////w==\x1b\\";
++const PLACEHOLDER_CELLS: &str =
++    "\x1b[38;2;0;0;7m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[0m";
++
++#[tokio::test]
++async fn a_mode_reset_replay_keeps_images_shown_through_placeholder_cells() {
++    let screen = [
++        b"\x1b[?1049h\x1b[H\x1b[2J",
++        PLACEHOLDER_IMAGE,
++        PLACEHOLDER_CELLS.as_bytes(),
++    ]
++    .concat();
++    let (mut observer, mut rx, mut core, _accept) = warm_observer(&screen).await;
++    assert_eq!(placements(&mut observer), 1);
++    let mut replay = replay(b"");
++    replay.extend_from_slice(b"\x1b[2;1H");
++    replay.extend_from_slice(PLACEHOLDER_CELLS.as_bytes());
++    paint(&mut observer, &mut rx, &mut core, &replay).await;
++
++    assert!(observer.vt().unwrap().kitty_image(7).is_some(), "pixels");
++    assert_eq!(placements(&mut observer), 1);
++}
+diff --git a/crates/hc-tui/src/app/routing.rs b/crates/hc-tui/src/app/routing.rs
+index b601065..1af4042 100644
+--- a/crates/hc-tui/src/app/routing.rs
++++ b/crates/hc-tui/src/app/routing.rs
+@@ -56,6 +56,9 @@ impl App {
+                 // input/releases before its close instead of aborting the writer.
+                 self.pane.unpark(route);
+             }
++            if let Some(route) = parked {
++                self.pane.reclaim_parked_screen(route);
++            }
+             if outgoing_leased && parked.is_none() {
+                 // No live wire left to park (attach died/opening): presses
+                 // bound to it are undeliverable — drop those leases.
+diff --git a/crates/hc-vt/src/ffi.rs b/crates/hc-vt/src/ffi.rs
+index 0926964..eead2b6 100644
+--- a/crates/hc-vt/src/ffi.rs
++++ b/crates/hc-vt/src/ffi.rs
+@@ -7,8 +7,13 @@
+ 
+ mod kitty;
+ mod mouse;
++mod snapshot;
+ pub use kitty::*;
+ pub use mouse::*;
++pub use snapshot::{
++    SnapshotDecoder, ghostty_snapshot_decoder_free, ghostty_snapshot_decoder_new_buf,
++    ghostty_snapshot_decoder_ready, ghostty_snapshot_encode_alloc,
++};
+ 
+ use std::ffi::c_void;
+ 
+diff --git a/crates/hc-vt/src/ffi/snapshot.rs b/crates/hc-vt/src/ffi/snapshot.rs
+new file mode 100644
+index 0000000..3f2a19c
+--- /dev/null
++++ b/crates/hc-vt/src/ffi/snapshot.rs
+@@ -0,0 +1,24 @@
++//! Terminal snapshot ABI at the pinned Ghostty submodule revision, from
++//! `vendor/ghostty/include/ghostty/vt/snapshot.h`.
++use std::ffi::c_void;
++
++use super::Terminal;
++
++pub type SnapshotDecoder = *mut c_void;
++
++unsafe extern "C" {
++    pub fn ghostty_snapshot_encode_alloc(
++        terminal: Terminal,
++        allocator: *const c_void,
++        out: *mut *mut u8,
++        out_len: *mut usize,
++    ) -> i32;
++    pub fn ghostty_snapshot_decoder_new_buf(
++        allocator: *const c_void,
++        out: *mut SnapshotDecoder,
++        bytes: *const u8,
++        len: usize,
++    ) -> i32;
++    pub fn ghostty_snapshot_decoder_free(decoder: SnapshotDecoder);
++    pub fn ghostty_snapshot_decoder_ready(decoder: SnapshotDecoder, out: *mut Terminal) -> i32;
++}
+diff --git a/crates/hc-vt/src/lib.rs b/crates/hc-vt/src/lib.rs
+index c09b708..3c7cbff 100644
+--- a/crates/hc-vt/src/lib.rs
++++ b/crates/hc-vt/src/lib.rs
+@@ -50,4 +50,5 @@ pub use vt::{Error, Vt};
+ 
+ mod appearance;
+ mod title;
++mod twin;
+ pub use appearance::Appearance;
+diff --git a/crates/hc-vt/src/twin.rs b/crates/hc-vt/src/twin.rs
+new file mode 100644
+index 0000000..28cc557
+--- /dev/null
++++ b/crates/hc-vt/src/twin.rs
+@@ -0,0 +1,66 @@
++//! A second terminal in the state of a first one, for a caller that needs
++//! the program's modes but not its screen history or pictures.
++use std::ptr;
++
++use crate::ffi;
++use crate::vt::{Error, Vt};
++
++/// Frees the encoded snapshot on every exit path.
++struct Encoded(*mut u8, usize);
++
++impl Drop for Encoded {
++    fn drop(&mut self) {
++        unsafe { ffi::ghostty_free(ptr::null(), self.0, self.1) };
++    }
++}
++
++/// Frees the decoder on every exit path. A terminal it returned is ours.
++struct Decoder(ffi::SnapshotDecoder);
++
++impl Drop for Decoder {
++    fn drop(&mut self) {
++        unsafe { ffi::ghostty_snapshot_decoder_free(self.0) };
++    }
++}
++
++fn check(rc: i32) -> Result<(), Error> {
++    (rc == ffi::SUCCESS).then_some(()).ok_or(Error::Ghostty(rc))
++}
++
++impl Vt {
++    /// A new terminal with this one's screen, cursor, modes and keyboard
++    /// state, but without scrollback and without images. Host facts (default
++    /// colors, cell pitch) start at the defaults of [`Vt::new`].
++    ///
++    /// Fails while an escape sequence is only half received: libghostty
++    /// cannot encode that state here.
++    pub fn twin(&self) -> Result<Vt, Error> {
++        let mut encoded = Encoded(ptr::null_mut(), 0);
++        let mut decoder = Decoder(ptr::null_mut());
++        let mut raw = ptr::null_mut();
++        unsafe {
++            check(ffi::ghostty_snapshot_encode_alloc(
++                self.raw,
++                ptr::null(),
++                &mut encoded.0,
++                &mut encoded.1,
++            ))?;
++            check(ffi::ghostty_snapshot_decoder_new_buf(
++                ptr::null(),
++                &mut decoder.0,
++                encoded.0,
++                encoded.1,
++            ))?;
++            // READY comes before the scrollback, which stays undecoded.
++            check(ffi::ghostty_snapshot_decoder_ready(decoder.0, &mut raw))?;
++        }
++        drop(decoder);
++        let mut twin = Vt::wrap(raw, 0);
++        if self.kitty_graphics_enabled() {
++            twin.enable_kitty_graphics()?;
++        }
++        // Reports caused by setting the twin up answer no question.
++        twin.take_replies()?;
++        Ok(twin)
++    }
++}
+diff --git a/crates/hc-vt/src/vt.rs b/crates/hc-vt/src/vt.rs
+index 399edbe..6b4bc4b 100644
+--- a/crates/hc-vt/src/vt.rs
++++ b/crates/hc-vt/src/vt.rs
+@@ -80,7 +80,11 @@ impl Vt {
+         let rc =
+             unsafe { ffi::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)) };
+         assert_eq!(rc, ffi::SUCCESS, "ghostty_terminal_new failed ({rc})");
++        Self::wrap(raw, scrollback)
++    }
+ 
++    /// Takes ownership of `raw` and installs this crate's hooks and options.
++    pub(crate) fn wrap(raw: ffi::Terminal, scrollback: usize) -> Vt {
+         let mut render = ptr::null_mut();
+         let mut row_iter = ptr::null_mut();
+         let mut cells = ptr::null_mut();
+diff --git a/crates/hc-vt/tests/twin.rs b/crates/hc-vt/tests/twin.rs
+new file mode 100644
+index 0000000..d5a6136
+--- /dev/null
++++ b/crates/hc-vt/tests/twin.rs
+@@ -0,0 +1,69 @@
++//! A twin continues a terminal's state without its history or pictures.
++
++use hc_vt::{Action, Key, Vt, VtKeyEvent};
++
++fn busy_vt() -> Vt {
++    let mut vt = Vt::new(20, 4, 1 << 20);
++    vt.enable_kitty_graphics().expect("kitty graphics");
++    vt.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
++    vt.feed(b"\x1b_Ga=T,f=32,s=2,v=2,i=7,c=4,r=2,q=2;/wAA/wD/AP8AAP///////w==\x1b\\");
++    vt.feed(b"\x1b[?1h\x1b[=31u\x1b[2;5H");
++    vt
++}
++
++fn release_of_x(vt: &Vt) -> Vec<u8> {
++    vt.key_event(&VtKeyEvent {
++        action: Action::Release,
++        key: Key::Char('x'),
++        unshifted_codepoint: Some('x' as u32),
++        ..VtKeyEvent::default()
++    })
++    .expect("an encoded release")
++}
++
++fn cursor_report(vt: &mut Vt) -> Vec<u8> {
++    vt.take_replies().expect("replies");
++    vt.feed(b"\x1b[6n");
++    vt.take_replies().expect("replies")
++}
++
++#[test]
++fn a_twin_has_the_modes_and_cursor_of_its_terminal() {
++    let mut vt = busy_vt();
++    let mut twin = vt.twin().unwrap();
++    assert_eq!(release_of_x(&vt), b"\x1b[120;1:3u");
++    assert_eq!(release_of_x(&twin), b"\x1b[120;1:3u");
++    assert!(twin.mode(1).unwrap(), "cursor key mode");
++    assert_eq!(cursor_report(&mut twin), b"\x1b[2;5R");
++    assert_eq!(cursor_report(&mut vt), b"\x1b[2;5R");
++}
++
++#[test]
++fn a_twin_has_no_history_and_no_pictures_and_leaves_its_terminal_alone() {
++    let vt = busy_vt();
++    let rows = vt.total_rows().unwrap();
++    assert!(rows > 4);
++    let twin = vt.twin().unwrap();
++    assert_eq!(twin.total_rows().unwrap(), 4);
++    assert!(twin.kitty_image_info(7).is_none());
++    assert_eq!(vt.total_rows().unwrap(), rows);
++    assert!(vt.kitty_image_info(7).is_some());
++}
++
++#[test]
++fn a_twin_goes_its_own_way() {
++    let vt = busy_vt();
++    let mut twin = vt.twin().unwrap();
++    twin.feed(b"\x1b[=0u");
++    assert!(twin.keyboard_negotiated_nothing());
++    assert!(!vt.keyboard_negotiated_nothing());
++}
++
++#[test]
++fn a_half_received_sequence_has_no_twin() {
++    let mut vt = busy_vt();
++    vt.feed(b"\x1b[3");
++    assert!(vt.twin().is_err());
++    vt.feed(b"1m");
++    assert!(vt.twin().is_ok());
++}
+diff --git a/docs/runtime.md b/docs/runtime.md
+index ce7de26..51945a7 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -58,7 +58,10 @@ always asks for none.
+ 
+ A tab switch reuses the screen the client already has. Leaving a tab hands
+ the focused pane's VT to the observer that inherits the terminal, and that
+-observer's attach asks the core for the screen only. Switching back keeps
++observer's attach asks the core for the screen only. A press that still waits
++for its release keeps the old wire open, and that wire then gets a twin of the
++VT with the same modes. The twin starts without scrollback and without
++pictures, which is enough to encode the release. Switching back keeps
+ the observer's wire feeding the VT until the new active wire's first paint
+ arrives, then adopts the VT and applies that paint to it: the cached
+ scrollback survives, the paint never scrolls the old screen into it, and

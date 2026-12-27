@@ -9,7 +9,7 @@ terminal notification and the bell stay as the fallback. Unusable sound
 files are reported as config diagnostics at startup.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index dd92a7d..06f2e87 100644
+index 46f4b6c..55757e2 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,8 @@ All notable changes to hc-tui are documented here. The format follows
@@ -295,10 +295,10 @@ index 0000000..f4112c0
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 2715acd..0cc9b83 100644
+index eba466a..0df47be 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -304,6 +304,7 @@ impl App {
+@@ -305,6 +305,7 @@ impl App {
              notification_hit: ratatui::layout::Rect::default(),
              notify_backend: crate::terminal_notify::detect_backend(),
              in_tmux: crate::terminal_notify::in_tmux(),
@@ -307,7 +307,7 @@ index 2715acd..0cc9b83 100644
              seen_inflight: Default::default(),
              seen_tx,
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 47cd3ae..e4b1aca 100644
+index 7bf68dd..7a778d5 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -49,6 +49,7 @@ pub(crate) use focus_request::FOCUS_DOC_NAME;
@@ -318,7 +318,7 @@ index 47cd3ae..e4b1aca 100644
  mod image_paste;
  mod init;
  pub(crate) mod input;
-@@ -519,6 +520,8 @@ pub struct App {
+@@ -524,6 +525,8 @@ pub struct App {
      /// OSC 9/99 backend + tmux wrap, detected once from the env.
      notify_backend: Option<crate::terminal_notify::TerminalNotificationBackend>,
      in_tmux: bool,
@@ -634,7 +634,7 @@ index 0000000..8c7eb9f
 +    assert_eq!(bells(&written), 0);
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 4ddf670..55fdcdd 100644
+index 4a4876a..8ac6b4b 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -30,6 +30,7 @@ mod focus_request;
@@ -778,10 +778,10 @@ index 04a9062..0e25287 100644
      /// A UI event — key, text, paste, resize, focus or mouse.
      Input,
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index 090c550..e64f5e5 100644
+index de29621..6f6c875 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
-@@ -187,7 +187,7 @@ pub struct ClientShellConfig {
+@@ -192,7 +192,7 @@ pub struct ClientShellConfig {
      /// `[ui.toast.clipboard]` — the copied-to-clipboard card.
      pub clipboard_toast_enabled: bool,
      pub clipboard_toast_position: crate::config::ToastClipboardPosition,

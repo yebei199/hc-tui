@@ -7,7 +7,7 @@ token. Clicks, scrolling, tree connectors and the focused background
 follow the taller row. Off by default.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 06f2e87..65af13b 100644
+index 55757e2..f773869 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -19,10 +19,10 @@ index 06f2e87..65af13b 100644
  - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
  - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 55fdcdd..8a874f5 100644
+index 8ac6b4b..b292e2b 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
-@@ -91,6 +91,7 @@ mod sidebar_tab_rows_collapse;
+@@ -92,6 +92,7 @@ mod sidebar_tab_rows_collapse;
  mod sidebar_tab_rows_focus;
  mod sidebar_tab_rows_short;
  mod sidebar_tab_rows_worktree;

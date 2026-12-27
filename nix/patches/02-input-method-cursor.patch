@@ -7,7 +7,7 @@ somewhere else. `[experimental] reveal_hidden_cursor_for_cjk_ime`,
 keep the host cursor at the focused program's position. Off by default.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index e2f0919..dd92a7d 100644
+index 86664ee..46f4b6c 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
@@ -88,10 +88,10 @@ index 0000000..660a8b4
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/draw.rs b/crates/hc-tui/src/app/draw.rs
-index 6ac1722..6c091f7 100644
+index a1c405a..a0772f4 100644
 --- a/crates/hc-tui/src/app/draw.rs
 +++ b/crates/hc-tui/src/app/draw.rs
-@@ -341,7 +341,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+@@ -359,7 +359,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
              }
          }
          if info.is_focused {
@@ -102,7 +102,7 @@ index 6ac1722..6c091f7 100644
          if !info.id.is_empty() {
              app.hit_map.panes.push(hit);
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index ebd1cc1..47cd3ae 100644
+index 7de8f0f..7bf68dd 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -13,6 +13,7 @@ mod agent_presentation;
@@ -267,7 +267,7 @@ index cae8c79..43b3475 100644
      }
  }
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index a825580..4ddf670 100644
+index 68ea7e4..4a4876a 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -8,6 +8,7 @@ mod branch_probe_support;
@@ -293,10 +293,10 @@ index cd6954a..4aed86f 100644
          next.sidebar_start_collapsed = previous.sidebar_start_collapsed;
          next.select_reporting_panes = previous.select_reporting_panes;
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index 22f47da..090c550 100644
+index f981672..de29621 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
-@@ -170,6 +170,9 @@ pub struct ClientShellConfig {
+@@ -175,6 +175,9 @@ pub struct ClientShellConfig {
      /// `[experimental] register_herdr_app_terminals` — opt-in registration of
      /// newly created workspaces and single-terminal tabs in `herdr-app`.
      pub register_herdr_app_terminals: bool,
@@ -306,7 +306,7 @@ index 22f47da..090c550 100644
      pub right_click_passthrough_modifiers: Option<hc_vt::Mods>,
      pub prompt_new_tab_name: bool,
      pub prompt_new_workspace_name: bool,
-@@ -289,6 +292,7 @@ impl ClientShellConfig {
+@@ -297,6 +300,7 @@ impl ClientShellConfig {
              prompt_new_workspace_name: ui.prompt_new_workspace_name,
              confirm_close: ui.confirm_close,
              register_herdr_app_terminals: config.experimental.register_herdr_app_terminals,
@@ -464,7 +464,7 @@ index 0000000..0fbf802
 +    }
 +}
 diff --git a/crates/hc-tui/src/config/io.rs b/crates/hc-tui/src/config/io.rs
-index 6643e79..9ad8a16 100644
+index b0f324e..d4d633a 100644
 --- a/crates/hc-tui/src/config/io.rs
 +++ b/crates/hc-tui/src/config/io.rs
 @@ -32,6 +32,10 @@ mod lock_key_tests;
@@ -493,10 +493,10 @@ index 5b390e7..2bb47f0 100644
  pub use window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken};
  
 diff --git a/crates/hc-tui/src/config/ui_options.rs b/crates/hc-tui/src/config/ui_options.rs
-index 543438d..f8ee8e4 100644
+index dae0f01..2c96914 100644
 --- a/crates/hc-tui/src/config/ui_options.rs
 +++ b/crates/hc-tui/src/config/ui_options.rs
-@@ -217,4 +217,12 @@ pub struct ExperimentalConfig {
+@@ -221,4 +221,12 @@ pub struct ExperimentalConfig {
      pub pane_history: Option<bool>,
      /// Opt-in: register newly created spaces and single-terminal tabs in `herdr-app`.
      pub register_herdr_app_terminals: bool,
@@ -510,10 +510,10 @@ index 543438d..f8ee8e4 100644
 +    pub cjk_ime_cursor_shape: ImeCursorShape,
  }
 diff --git a/docs/keys.md b/docs/keys.md
-index 85bde45..ff872a5 100644
+index e59219e..c1e48e9 100644
 --- a/docs/keys.md
 +++ b/docs/keys.md
-@@ -412,6 +412,25 @@ Both persistent floats and one-shot popups draw a unified modal frame: the backg
+@@ -430,6 +430,25 @@ Both persistent floats and one-shot popups draw a unified modal frame: the backg
   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
  ```
  

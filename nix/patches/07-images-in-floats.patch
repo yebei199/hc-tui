@@ -8,7 +8,7 @@ painted over them. They go away when the popup closes or the float hides.
 An open popup also follows changes of the host's colors and cell size.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 6d5efb9..4eec2e2 100644
+index 6e5dabe..df7db59 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -12,6 +12,7 @@ All notable changes to hc-tui are documented here. The format follows
@@ -20,7 +20,7 @@ index 6d5efb9..4eec2e2 100644
  ### Changed
  
 diff --git a/README.md b/README.md
-index 245c519..27ca9a4 100644
+index 7f5be72..b748854 100644
 --- a/README.md
 +++ b/README.md
 @@ -131,7 +131,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
@@ -270,10 +270,10 @@ index b9d9485..4656e43 100644
          let mut hidden: Vec<_> = self
              .observers
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 22778a5..7aa037e 100644
+index 4002a6f..ef73b20 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -334,8 +334,8 @@ impl App {
+@@ -335,8 +335,8 @@ impl App {
      /// pane the app owns — focused, cached observer, popup, peek, float,
      /// size lease — is born here so no site can forget them.
      ///
@@ -284,7 +284,7 @@ index 22778a5..7aa037e 100644
      pub(crate) fn new_pane(&self) -> pane::Pane {
          let mut pane = pane::Pane::new(self.pane_tx.clone(), self.open_attach.clone());
          pane.set_host_facts(self.host_facts.clone());
-@@ -344,10 +344,10 @@ impl App {
+@@ -345,10 +345,10 @@ impl App {
          pane
      }
  
@@ -313,7 +313,7 @@ index 2bbb2a4..18dc079 100644
          .filter(|chunk| chunk.starts_with("a=p,"))
          .map(|chunk| param(chunk, "c=").unwrap_or(1) * param(chunk, "r=").unwrap_or(1))
 diff --git a/crates/hc-tui/src/app/mod_tests/reload.rs b/crates/hc-tui/src/app/mod_tests/reload.rs
-index 3f2ef93..bc04f9c 100644
+index 67e5955..4b6e84d 100644
 --- a/crates/hc-tui/src/app/mod_tests/reload.rs
 +++ b/crates/hc-tui/src/app/mod_tests/reload.rs
 @@ -129,7 +129,7 @@ fn probe_positive(app: &mut App) {
@@ -363,10 +363,10 @@ index a4d2138..f9510ff 100644
          terminal: "t2".into(),
          role: Role::Observe,
 diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
-index cc9baf5..b135985 100644
+index 8962ed8..2fafde5 100644
 --- a/crates/hc-tui/src/app/multipane.rs
 +++ b/crates/hc-tui/src/app/multipane.rs
-@@ -171,7 +171,7 @@ impl App {
+@@ -172,7 +172,7 @@ impl App {
                  continue;
              }
              if !self.observers.contains_key(&id) {
@@ -387,7 +387,7 @@ index c2c101b..c9e3116 100644
 +#[path = "float_graphics_tests.rs"]
 +mod float_graphics;
 diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
-index e39dada..e6cb6de 100644
+index f2cf847..4241f06 100644
 --- a/crates/hc-tui/src/app/popup.rs
 +++ b/crates/hc-tui/src/app/popup.rs
 @@ -284,7 +284,7 @@ impl App {
@@ -399,7 +399,7 @@ index e39dada..e6cb6de 100644
          let area = self.popup_geometry_area(false);
          if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
              popup_fit(&mut pane, geometry);
-@@ -855,14 +855,15 @@ impl App {
+@@ -862,9 +862,9 @@ impl App {
                  dim_backdrop(buf, &self.shell.palette, None);
              }
          }
@@ -412,44 +412,15 @@ index e39dada..e6cb6de 100644
              occlusion,
              geometry.outer,
              geometry_area,
-             &self.shell,
-         );
-+        let show_images = self.host_graphics_enabled();
-         let border_fg = self.float_border_color(persistent);
-         let frame_geom = PopupGeometry {
-             outer: geometry.outer,
-@@ -922,6 +923,14 @@ impl App {
+@@ -929,6 +929,7 @@ impl App {
          }
          let popup_terminal = popup.terminal.clone();
          let scroll = popup.pane.vt_ref().and_then(vt_scroll_metrics);
-+        if show_images && let Some(vt) = popup.pane.vt_ref() {
-+            crate::kitty_graphics::collect_popup(
-+                &mut self.graphics_frame,
-+                &popup_terminal,
-+                surface,
-+                vt,
-+            );
-+        }
++        self.collect_popup_images(surface, scroll, occlusion);
          self.hit_map.popup = Some(crate::chrome::render::PaneHit {
              rect: geometry.outer,
              inner_rect: if persistent { surface } else { inner },
-@@ -930,6 +939,15 @@ impl App {
-             pane_id: popup_terminal.clone(),
-         });
-         if persistent {
-+            if let Some(selection) = self
-+                .selection
-+                .as_ref()
-+                .filter(|selection| selection.pane_id == popup_terminal)
-+            {
-+                for rect in selection.visible_rects(surface, scroll) {
-+                    occlusion.cover(rect);
-+                }
-+            }
-             crate::chrome::selection_highlight::render_selection_highlight(
-                 self.selection.as_ref(),
-                 buf,
-@@ -940,7 +958,7 @@ impl App {
+@@ -947,7 +948,7 @@ impl App {
                  &self.host_facts.theme,
              );
          } else {
@@ -457,12 +428,51 @@ index e39dada..e6cb6de 100644
 +            self.render_popup_selection(buf, inner, occlusion);
          }
          self.draw_worker_titlebar(buf, geometry.frame);
-         // The returned wish is surface-relative; shift into frame cells.
+         if self.worker_popup_terminal().is_none()
+@@ -979,6 +980,38 @@ impl App {
+         };
+     }
+ 
++    /// Shows the popup's images, cropped by a float's selection. The
++    /// selection of a one-shot popup crops them where it is drawn.
++    fn collect_popup_images(
++        &mut self,
++        surface: Rect,
++        scroll: Option<crate::chrome::scroll::ScrollMetrics>,
++        occlusion: &mut crate::kitty_graphics::Occlusion,
++    ) {
++        let show_images = self.host_graphics_enabled();
++        let Some(popup) = self.popup.as_ref() else {
++            return;
++        };
++        if show_images && let Some(vt) = popup.pane.vt_ref() {
++            crate::kitty_graphics::collect_popup(
++                &mut self.graphics_frame,
++                &popup.terminal,
++                surface,
++                vt,
++            );
++        }
++        if popup.persistent
++            && let Some(selection) = self
++                .selection
++                .as_ref()
++                .filter(|selection| selection.pane_id == popup.terminal)
++        {
++            for rect in selection.visible_rects(surface, scroll) {
++                occlusion.cover(rect);
++            }
++        }
++    }
++
+     /// `terminal.peek` — observe a running terminal in the floating view.
+     /// Anything already kept (a pane exists) just focuses its tab instead,
+     /// like herdr-app's `↗ go to`.
 diff --git a/crates/hc-tui/src/app/popup_selection.rs b/crates/hc-tui/src/app/popup_selection.rs
-index bf252bc..3c0db15 100644
+index fff19a2..2f45775 100644
 --- a/crates/hc-tui/src/app/popup_selection.rs
 +++ b/crates/hc-tui/src/app/popup_selection.rs
-@@ -375,11 +375,12 @@ impl App {
+@@ -371,11 +371,12 @@ impl App {
  
      /// The reference's `render_popup_selection`: paint the selection
      /// highlight style over the clipped cells inside the popup's inner
@@ -476,7 +486,7 @@ index bf252bc..3c0db15 100644
      ) {
          let Some(selection) = self
              .popup_selection
-@@ -404,6 +405,9 @@ impl App {
+@@ -400,6 +401,9 @@ impl App {
              &self.shell.palette,
              &self.host_facts.theme,
          );
@@ -543,7 +553,7 @@ index 8268670..4aaacf7 100644
          terminal: "t2".into(),
          role: Role::Observe,
 diff --git a/crates/hc-tui/src/app/worker_popup.rs b/crates/hc-tui/src/app/worker_popup.rs
-index 260fe76..67eebbf 100644
+index 6891602..30c9a51 100644
 --- a/crates/hc-tui/src/app/worker_popup.rs
 +++ b/crates/hc-tui/src/app/worker_popup.rs
 @@ -149,7 +149,7 @@ impl App {
