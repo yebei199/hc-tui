@@ -56,6 +56,11 @@ impl Vt {
         }
         drop(decoder);
         let mut twin = Vt::wrap(raw, 0);
+        // `wrap` turns grapheme clusters on, also when the program had
+        // turned them off.
+        if !self.mode(2027)? {
+            twin.feed(b"\x1b[?2027l");
+        }
         if self.kitty_graphics_enabled() {
             twin.enable_kitty_graphics()?;
         }

@@ -39,6 +39,14 @@ fn a_twin_has_the_modes_and_cursor_of_its_terminal() {
 }
 
 #[test]
+fn a_twin_keeps_grapheme_clusters_as_the_program_set_them() {
+    let mut vt = busy_vt();
+    assert!(vt.twin().unwrap().mode(2027).unwrap());
+    vt.feed(b"\x1b[?2027l");
+    assert!(!vt.twin().unwrap().mode(2027).unwrap());
+}
+
+#[test]
 fn a_twin_has_no_history_and_no_pictures_and_leaves_its_terminal_alone() {
     let vt = busy_vt();
     let rows = vt.total_rows().unwrap();
