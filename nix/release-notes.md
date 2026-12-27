@@ -1,5 +1,12 @@
 hc-tui 0.1.59, built from upstream commit [`a98a2d6`](https://github.com/followcat/hc-tui/commit/a98a2d6e06f075ba9eae4ffc8b6e94b0eb30e814) (tag `v0.1.59`) plus this fork's changes. They are the patches in [`nix/patches`](https://github.com/yebei199/hc-tui/tree/nix/nix/patches), one per change, and are not in upstream.
 
+**Changed since `nix-v0.1.59-1`**
+
+- A window you just opened no longer takes the size of the terminals it shows, whether or not other windows are open. It takes over when you first type, click, scroll or resize it, and then gives every pane in view its size at that moment. Before, a window that opened narrow and was widened right after gave each program two sizes, and a busy full-screen program such as Claude Code could stay cut off on the right.
+- So a new window you leave alone shows the programs at the width of the last window, even when it is the only one. Click it, type or resize it to change that. Coming back to it does not count as use before that.
+- Until the first use, pointer movement, lock keys and media keys are not passed to the programs.
+- Leaving a pane while a key is down no longer turns grapheme clusters (mode 2027) back on for the old connection of a program that had turned them off.
+
 **Fixed since `nix-v0.1.57-1`**
 
 - Pictures no longer disappear when you leave a pane after typing in it and come back. Typing Chinese, Japanese or Korean once was enough to lose them, and so was leaving while a key was still down.
@@ -13,7 +20,7 @@ hc-tui 0.1.59, built from upstream commit [`a98a2d6`](https://github.com/followc
 - Upstream now has its own Nix flake, which builds from source without this fork's changes ([#184](https://github.com/followcat/hc-tui/pull/184)).
 - The built-in agent skill (`hc-tui --skill`) explains where to open another agent. In this build it also covers `hc-tui layout`.
 
-No setting was renamed or removed. See the upstream releases [0.1.58](https://github.com/followcat/hc-tui/releases/tag/v0.1.58) and [0.1.59](https://github.com/followcat/hc-tui/releases/tag/v0.1.59) for the rest.
+No setting was renamed or removed since `nix-v0.1.57-1`. See the upstream releases [0.1.58](https://github.com/followcat/hc-tui/releases/tag/v0.1.58) and [0.1.59](https://github.com/followcat/hc-tui/releases/tag/v0.1.59) for the rest.
 
 **Before you upgrade**
 
@@ -21,11 +28,11 @@ Use it with a core that negotiates `size_control`: [herdr-core `nix-v0.1.23-2`](
 
 With `size_control`, the core knows an idle window's size at once, but it does not hand the size to anyone by itself: when the window that set it closes and another remains, the programs keep the old size until you type, click or focus a window.
 
-Coming from a release before `nix-v0.1.57-1`, read [its notes](https://github.com/yebei199/hc-tui/releases/tag/nix-v0.1.57-1) too: that version moved the keyboard lock key, removed some `[ui]` settings, and lets a window you open take the size.
+Coming from a release before `nix-v0.1.57-1`, read [its notes](https://github.com/yebei199/hc-tui/releases/tag/nix-v0.1.57-1) too: that version moved the keyboard lock key and removed some `[ui]` settings. It also let a window you open take the size at once, which this release undoes.
 
 **Also added by this fork**
 
-- The terminal window that has the focus decides how wide its programs are. Focus a window and every pane it shows takes that window's size, without a key or a click. Resizing the focused window or switching its tab does the same. A window without the focus never takes the size back. A window you just opened counts as focused once, also in a terminal that reports no focus when it opens, such as kitty.
+- The terminal window that has the focus decides how wide its programs are. Focus a window and every pane it shows takes that window's size, without a key or a click. Resizing the focused window or switching its tab does the same. A window without the focus never takes the size back. A window you just opened waits for its first use, as described above.
 - Set `HC_TUI_RELAUNCH` to the absolute path of the installed command (for example `/etc/profiles/per-user/alice/bin/hc-tui`) and an open client restarts into a newly installed version by itself. It checks every 15 seconds and waits for a quiet moment. Programs keep running. Unset, nothing changes.
 - `[ui.toast] delivery = "system"` runs `notify-send` (macOS: `terminal-notifier` or AppleScript), and `[ui.sound]` plays `path`, `done_path` and `request_path` with a player found on `PATH`. Without a sound file the bell rings as before.
 - `[ui.sidebar.agents] wrap_rows = true` lets a long agent row continue on a second line. Off by default.
@@ -52,11 +59,12 @@ Coming from a release before `nix-v0.1.57-1`, read [its notes](https://github.co
 
 **Known limits and not verified**
 
-- kitty reports only changes of the focus, not the focus a window already has. A window that kept the focus on one computer while you worked on another, or that restarted while focused, takes the size at its next key or click, or when it gets the focus again.
-- A window you open counts as focused even if you have already switched elsewhere and the terminal never says so.
-- On a core that takes more than 50 ms to send the layout, a new window shows the first tab before the one last in focus; it takes the size of that first tab only.
-- Popups and floating panes keep their old rule: they take the size when they open and when you type in them.
-- The size rules were tried with real clients on herdr-core 0.1.23-1 and 0.1.23-2, with window sizes and focus reports coming from a script, not on two real computers. The restart was tried with `HC_TUI_RELAUNCH`, not with the restart button.
+- kitty reports only changes of the focus, not the focus a window already has. A window in use that kept the focus on one computer while you worked on another, or that restarted while focused, takes the size at its next key or click, or when it gets the focus again.
+- If a window got its final size before hc-tui started in it, there is no resize to notice: type, click or scroll to take over.
+- Two real size changes in a window already in use still reach its programs as two. A full-screen program that is busy through both can stay cut off until it repaints.
+- On a core that takes more than 50 ms to send the layout, a new window shows the first tab before the one last in focus; used that early, it takes the size of that first tab only.
+- Popups and floating panes keep their old rule: they take the size when they open and when you type in them. Floating panes a new window finds already running wait for its first use.
+- The size rules were tried with real clients on herdr-core 0.1.23-1, 0.1.23-2 and 0.1.23-3, with window sizes and focus reports coming from a script, not on two real computers. The restart was tried with `HC_TUI_RELAUNCH`, not with the restart button.
 - Pictures drawn before a relaunch are gone until the program draws them again.
 - A picture still being sent at the moment you leave a pane with a key down is lost.
 - Narrow text from an input method, such as “ or …, can still keep an old connection open after you leave the pane, unless the program asks for every key as an escape code. The pictures stay.
