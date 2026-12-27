@@ -46,6 +46,7 @@ impl Pane {
             self.discard_pending_incarnation();
         }
         let (cols, rows) = self.allocated;
+        self.stated = self.allocated;
         let params = AttachParams {
             terminal: spec.terminal.clone(),
             observe: spec.role == Role::Observe,

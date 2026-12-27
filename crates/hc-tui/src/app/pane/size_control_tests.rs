@@ -239,3 +239,116 @@ async fn a_focused_window_claims_a_size_control_wire_with_resize_then_focus() {
         assert_eq!(read_kind(&mut core, CH, Kind::Focus).await.payload, [1]);
     }
 }
+
+/// The core applies the size facts of the viewer that leads. A passive attach
+/// leads when nobody else does and the size already matches.
+#[tokio::test]
+async fn a_passive_layout_on_the_leading_wire_does_not_resize_the_program() {
+    let (mut pane, mut rx, mut accept) = rig();
+    pane.allocate(80, 24, SizeIntent::Passive);
+    pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+    let (mut core, _) = serve_size_control(&mut accept, 80, 24).await;
+    step_until_live(&mut pane, &mut rx).await;
+    send_size_control(&mut pane, &mut rx, &mut core, 80, 24, true).await;
+
+    pane.allocate(40, 24, SizeIntent::Passive);
+    no_kind(&mut core, CH, &[Kind::Facts, Kind::Resize], 30).await;
+    pane.set_host_facts(HostFacts {
+        cell_px: Some((10, 20)),
+        ..HostFacts::default()
+    });
+    let facts = read_kind(&mut core, CH, Kind::Facts).await;
+    let facts: serde_json::Value = serde_json::from_slice(&facts.payload).unwrap();
+    assert_eq!(facts["size"], json!({"cols": 80, "rows": 24}));
+
+    pane.allocate(40, 24, SizeIntent::Claim);
+    let resize = read_kind(&mut core, CH, Kind::Resize).await;
+    assert_eq!(resize.payload, [40, 0, 24, 0]);
+}
+
+#[tokio::test]
+async fn the_final_size_and_every_fact_go_ahead_of_held_input() {
+    let (mut pane, mut rx, mut accept) = rig();
+    pane.allocate(80, 24, SizeIntent::Passive);
+    pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+    let (mut core, _) = serve_size_control(&mut accept, 100, 30).await;
+    step_until_live(&mut pane, &mut rx).await;
+    send_size_control(&mut pane, &mut rx, &mut core, 100, 30, false).await;
+    paint(&mut pane, &mut rx, &mut core, b"ready").await;
+
+    pane.hold_input(true);
+    pane.input_encoded(b"x".to_vec());
+    pane.allocate(60, 24, SizeIntent::Passive);
+    pane.allocate(61, 24, SizeIntent::Claim);
+    pane.hold_input(false);
+    let mut order = Vec::new();
+    while order.last() != Some(&Kind::Data) {
+        order.push(core.read_stream(CH).await.kind);
+    }
+    let facts = order.iter().rposition(|kind| *kind == Kind::Facts);
+    let resize = order.iter().position(|kind| *kind == Kind::Resize);
+    assert!(facts < resize, "{order:?}");
+    no_kind(&mut core, CH, &[Kind::Facts, Kind::Resize], 30).await;
+}
+
+#[tokio::test]
+async fn facts_repeat_the_newest_claim_while_the_core_answers_an_older_one() {
+    let (mut pane, mut rx, mut accept) = rig();
+    pane.allocated(80, 24);
+    pane.want(Some(spec(Role::Active)));
+    let (mut core, _) = serve_size_control(&mut accept, 80, 24).await;
+    step_until_live(&mut pane, &mut rx).await;
+    send_size_control(&mut pane, &mut rx, &mut core, 80, 24, true).await;
+
+    pane.allocated(90, 24);
+    pane.allocated(100, 24);
+    send_size_control(&mut pane, &mut rx, &mut core, 90, 24, true).await;
+    pane.set_host_facts(HostFacts {
+        cell_px: Some((10, 20)),
+        ..HostFacts::default()
+    });
+    let facts = read_kind(&mut core, CH, Kind::Facts).await;
+    let facts: serde_json::Value = serde_json::from_slice(&facts.payload).unwrap();
+    assert_eq!(facts["size"], json!({"cols": 100, "rows": 24}));
+}
+
+#[tokio::test]
+async fn a_layout_kept_back_while_leading_is_stated_once_somebody_else_leads() {
+    let (mut pane, mut rx, mut accept) = rig();
+    pane.allocate(80, 24, SizeIntent::Passive);
+    pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+    let (mut core, _) = serve_size_control(&mut accept, 80, 24).await;
+    step_until_live(&mut pane, &mut rx).await;
+    send_size_control(&mut pane, &mut rx, &mut core, 80, 24, true).await;
+    pane.allocate(40, 24, SizeIntent::Passive);
+    no_kind(&mut core, CH, &[Kind::Facts, Kind::Resize], 30).await;
+
+    send_size_control(&mut pane, &mut rx, &mut core, 80, 24, false).await;
+    let facts = read_kind(&mut core, CH, Kind::Facts).await;
+    let facts: serde_json::Value = serde_json::from_slice(&facts.payload).unwrap();
+    assert_eq!(facts["size"], json!({"cols": 40, "rows": 24}));
+}
+
+/// The core makes a passive viewer lead when nobody else does and the size
+/// already matches, and says so only after the attach.
+#[tokio::test]
+async fn a_layout_change_before_the_core_says_who_leads_states_no_size() {
+    for leads in [true, false] {
+        let (mut pane, mut rx, mut accept) = rig();
+        pane.allocate(80, 24, SizeIntent::Passive);
+        pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+        let (mut core, _) = serve_size_control(&mut accept, 80, 24).await;
+        step_until_live(&mut pane, &mut rx).await;
+        pane.allocate(40, 24, SizeIntent::Passive);
+        no_kind(&mut core, CH, &[Kind::Facts, Kind::Resize], 30).await;
+
+        send_size_control(&mut pane, &mut rx, &mut core, 80, 24, leads).await;
+        if leads {
+            no_kind(&mut core, CH, &[Kind::Facts, Kind::Resize], 30).await;
+        } else {
+            let facts = read_kind(&mut core, CH, Kind::Facts).await;
+            let facts: serde_json::Value = serde_json::from_slice(&facts.payload).unwrap();
+            assert_eq!(facts["size"], json!({"cols": 40, "rows": 24}));
+        }
+    }
+}

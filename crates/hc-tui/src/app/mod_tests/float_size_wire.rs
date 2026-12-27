@@ -199,3 +199,53 @@ async fn float_wire_sizes_core_terminal_to_drawn_surface_across_lifecycle() {
         (geom_150.terminal_cols, geom_150.terminal_rows)
     );
 }
+
+/// A float another window left hidden keeps its size in a window that was only
+/// opened. The first use gives it the size of that window.
+#[tokio::test]
+async fn a_float_adopted_by_an_unused_window_is_sized_at_its_first_use() {
+    let mut app = two_spaces();
+    let (accepted, mut requests) = mpsc::channel(16);
+    app.open_attach = Arc::new(move |params: AttachParams| {
+        let accepted = accepted.clone();
+        Box::pin(async move {
+            let (core, read, write) = testcore::pair(64 * 1024);
+            accepted.send((core, params.clone())).await.unwrap();
+            Attach::open(read, write, None, &params).await
+        })
+    });
+    app.note_launch(&Default::default(), 1);
+    app.area = (120, 40);
+    app.live = live_with_popup(Some("80%"), Some("80%"));
+    let owner = app.focused_owner_key().unwrap();
+    let mut t9 = float_term("t9", &owner, 9);
+    t9.cols = 40;
+    t9.rows = 12;
+    let mut terms = base_terms();
+    terms.push(t9.clone());
+    publish(&mut app, terms);
+    let (mut lease_core, params) = next_float_attach(&mut app, &mut requests).await;
+    assert_eq!(params.terminal, "t9");
+    assert!(params.resumed, "the attach claims no size");
+
+    app.on_input(
+        UiEvent::Resize {
+            cols: 150,
+            rows: 46,
+        },
+        150,
+    );
+    let size = Some(PopupSize::Percent(80));
+    let wide = expected_geometry(&app, size, size);
+    lease_core
+        .serve_attach(testcore::attach_result(
+            1,
+            serde_json::to_value(&t9).unwrap(),
+            true,
+        ))
+        .await;
+    assert_eq!(
+        read_resize_driving_app(&mut app, &mut lease_core, 1).await,
+        (wide.terminal_cols, wide.terminal_rows)
+    );
+}

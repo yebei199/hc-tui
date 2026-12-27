@@ -37,15 +37,33 @@ struct OwnedSize {
     holder_lags: bool,
 }
 
+/// Whether anyone used this window yet. A window a person just opened sizes
+/// nothing before that: it often gets another size right after it opened, and
+/// a program resized twice can miss both changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Usage {
+    /// Just opened and not used.
+    Untouched,
+    /// Used for the first time, and no terminal was shown since.
+    FirstUse,
+    /// Used before, or a client that restarted itself.
+    Used,
+}
+
 /// Tracks per-terminal PTY size ownership and pending local layout intent.
 #[derive(Debug)]
 pub(super) struct SizingState {
     core_id: Option<String>,
     owned: BTreeMap<String, OwnedSize>,
     claim_next: BTreeSet<String>,
+    /// Shown at the first use before their screen arrived. The width of a pane
+    /// depends on its screen, so they are claimed when it does, once.
+    claim_painted: BTreeSet<String>,
     local_geometry: bool,
     local_layout_geometry: bool,
-    just_opened: bool,
+    usage: Usage,
+    /// The window size whose resize was the first use, until its event passed.
+    first_size: Option<(u16, u16)>,
     local_focus_epoch: u64,
     submitted_epochs: BTreeMap<u64, u64>,
     pub(super) pending_effect: Option<PendingLocalEffect>,
@@ -57,9 +75,11 @@ impl SizingState {
             core_id: None,
             owned: BTreeMap::new(),
             claim_next: BTreeSet::new(),
+            claim_painted: BTreeSet::new(),
             local_geometry: false,
             local_layout_geometry: false,
-            just_opened: false,
+            usage: Usage::Used,
+            first_size: None,
             local_focus_epoch: 0,
             submitted_epochs: BTreeMap::new(),
             pending_effect: None,
@@ -99,16 +119,45 @@ impl SizingState {
         self.local_geometry = true;
     }
 
-    /// A person just opened this window: until it first shows a terminal it
-    /// counts as focused, unless it reports otherwise.
+    /// A person just opened this window.
     pub(super) fn open_window(&mut self) {
-        self.local_geometry = true;
-        self.just_opened = true;
+        self.usage = Usage::Untouched;
     }
 
-    /// Whether the window of `open_window` has not shown a terminal yet.
-    pub(super) fn just_opened(&self) -> bool {
-        self.just_opened
+    /// Whether the window of `open_window` waits for its first use.
+    pub(super) fn untouched(&self) -> bool {
+        self.usage == Usage::Untouched
+    }
+
+    /// The window was used: it takes over what it shows, or what it shows
+    /// first when nothing has arrived yet.
+    pub(super) fn use_window(&mut self, resized: Option<(u16, u16)>) {
+        self.local_geometry = true;
+        self.first_size = resized;
+        self.usage = Usage::FirstUse;
+    }
+
+    /// The host window was resized. The resize that was the first use claimed
+    /// its size already, and may not take it back from somebody since.
+    pub(super) fn host_resized(&mut self, size: (u16, u16)) {
+        if self.first_size.take() != Some(size) {
+            self.authorize_local_geometry();
+        }
+    }
+
+    /// Whether the first use still waits for a terminal. The window counts as
+    /// focused that long: some hosts pass the wheel to one that is not.
+    pub(super) fn first_use(&self) -> bool {
+        self.usage == Usage::FirstUse
+    }
+
+    /// Another window may be used while this one still waits for a terminal or
+    /// its screen. The next focus claims them.
+    pub(super) fn lose_focus(&mut self) {
+        self.claim_painted.clear();
+        if self.first_use() {
+            self.usage = Usage::Used;
+        }
     }
 
     /// Explicit local layout mutation on the focused tab (split, ratio drag,
@@ -176,6 +225,7 @@ impl SizingState {
                 self.core_id = current.map(str::to_owned);
                 self.owned.clear();
                 self.claim_next.clear();
+                self.claim_painted.clear();
                 self.submitted_epochs.clear();
                 self.pending_effect = None;
             }
@@ -272,6 +322,9 @@ impl SizingState {
             return OpenIntent::PASSIVE;
         };
         let authorized = self.claim_next.remove(target);
+        if self.untouched() && !authorized {
+            return OpenIntent::PASSIVE;
+        }
         let owned = self.owned.get(target).map(|size| size.requested);
         if authorized || owned.is_some() {
             self.record_claimed(target, alloc, view);
@@ -289,18 +342,29 @@ impl SizingState {
     /// each local geometry action, gaining the focus included, into a claim on
     /// everything shown, whoever sized it before. It is no claim by itself:
     /// two windows on two computers can both believe they have the focus.
+    /// `painted` says that the pane's screen arrived.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn tiled_pane_intent(
         &mut self,
         id: &str,
         alloc: (u16, u16),
         settling: bool,
         window_focused: bool,
+        painted: bool,
         view: &View,
     ) -> (SizeIntent, OpenIntent) {
         if settling {
             return (SizeIntent::Passive, OpenIntent::PASSIVE);
         }
         let authorized = self.claim_next.remove(id);
+        if self.first_use() && window_focused && !painted {
+            self.claim_painted.insert(id.to_owned());
+        }
+        let awaited = self.claim_painted.contains(id);
+        if !authorized && (self.untouched() || awaited && !painted) {
+            return (SizeIntent::Passive, OpenIntent::PASSIVE);
+        }
+        self.claim_painted.remove(id);
         // Whatever resized the pane (this client, another one, a headless
         // command or a neighbour that ended), the owner's terminal follows.
         // A pane sized by another client stays passive.
@@ -309,7 +373,7 @@ impl SizingState {
             self.local_geometry || lagged || size.requested != alloc
         });
         let decides = self.local_geometry && window_focused;
-        let claim = self.local_layout_geometry || authorized || follows || decides;
+        let claim = self.local_layout_geometry || authorized || awaited || follows || decides;
         if claim {
             self.record_claimed(id, alloc, view);
             (SizeIntent::Claim, OpenIntent::LOCAL)
@@ -332,7 +396,9 @@ impl SizingState {
     pub(super) fn finish_geometry_pass(&mut self, settling: bool, shown: bool) {
         if !settling && !self.awaits_creation() {
             self.local_geometry &= !shown;
-            self.just_opened &= !shown;
+            if shown && self.first_use() {
+                self.usage = Usage::Used;
+            }
             self.local_layout_geometry = false;
         }
     }

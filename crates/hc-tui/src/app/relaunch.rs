@@ -63,8 +63,8 @@ impl Watch {
 }
 
 impl App {
-    /// A client that did not restart itself was opened by a person, whose
-    /// window takes the size of what it first shows.
+    /// A client that did not restart itself was opened by a person. Its window
+    /// sizes nothing before its first use.
     pub(crate) fn note_launch(&mut self, env: &Env, pid: u32) {
         if !crate::restart::is_restart(env, pid) {
             self.sizing.open_window();

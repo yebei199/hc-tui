@@ -2,6 +2,16 @@
 use super::*;
 
 impl Pane {
+    /// Controls keep their order among each other. They go ahead of input that
+    /// is held for the size they bring.
+    fn control_slot(&self) -> usize {
+        let waiting = |item: &Pending| !matches!(item, Pending::Control(_));
+        self.input_held
+            .then(|| self.pending.iter().position(waiting))
+            .flatten()
+            .unwrap_or(self.pending.len())
+    }
+
     fn queue_control(&mut self, out: Out) -> Result<(), Out> {
         let same_kind = |a: &Out, b: &Out| {
             matches!(
@@ -9,7 +19,9 @@ impl Pane {
                 (Out::Facts(_), Out::Facts(_)) | (Out::Resize(..), Out::Resize(..))
             )
         };
-        if let Some(Pending::Control(last)) = self.pending.back_mut()
+        let slot = self.control_slot();
+        if let Some(before) = slot.checked_sub(1)
+            && let Some(Pending::Control(last)) = self.pending.get_mut(before)
             && same_kind(last, &out)
         {
             *last = out;
@@ -18,7 +30,7 @@ impl Pane {
         if self.pending.len() >= PENDING_MAX_ITEMS + 8 {
             return Err(out);
         }
-        self.pending.push_back(Pending::Control(out));
+        self.pending.insert(slot, Pending::Control(out));
         Ok(())
     }
 
@@ -91,6 +103,15 @@ impl Pane {
         self.flush_pending();
     }
 
+    /// Input makes this viewer the one whose size counts, at the size it stated
+    /// last. The app holds it back while that size is not the final one.
+    pub(crate) fn hold_input(&mut self, held: bool) {
+        self.input_held = held;
+        if !held {
+            self.flush_pending();
+        }
+    }
+
     pub(super) fn flush_pending(&mut self) {
         let State::Live(live) = &mut self.state else {
             return;
@@ -100,7 +121,7 @@ impl Pane {
         }
         while let Some(front) = self.pending.front() {
             if !matches!(front, Pending::Control(_))
-                && (live.paint_gate.await_paint() || self.vt.is_none())
+                && input_waits(live, self.vt.as_ref(), self.input_held)
             {
                 break;
             }
@@ -158,6 +179,7 @@ impl Pane {
                                 let (cols, rows) = self.allocated;
                                 match live.out.try_send(Out::Resize(cols, rows)) {
                                     Ok(()) => {
+                                        self.stated = (cols, rows);
                                         live.registered_grid = (cols, rows);
                                         live.size_owned = true;
                                         if live.spec.role == Role::Active {
@@ -230,6 +252,11 @@ impl Pane {
             }
         }
     }
+}
+
+/// Input needs the modes of a fresh screen and the pane's final size.
+fn input_waits(live: &Live, vt: Option<&Vt>, held: bool) -> bool {
+    held || live.paint_gate.await_paint() || vt.is_none()
 }
 
 fn freeze_pending(item: Pending, bytes: Vec<u8>) -> Pending {

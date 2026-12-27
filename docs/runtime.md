@@ -167,13 +167,23 @@ window has the focus and acts: gaining the focus, a resize of the window or its
 sidebar, or a switch of the shown tab makes the client claim every tiled pane it
 shows, once. Having the focus is no claim by itself, because two windows on two
 computers can both have it.
-A window a person just opened counts as focused, since one that reports only
-changes, such as kitty, never says so: the first frame that shows terminals claims
-every tiled pane in it, once, unless the host terminal reported a lost focus before.
-A client that restarted itself into an installed version does not count as opened
-(`HC_TUI_RESTARTED` holds its pid), and neither does a reconnect to the core: idle
-windows elsewhere restart on every update and must not take a size. A host terminal
-that reports no focus changes nothing after that first frame. A foreign size report
+A window a person just opened sizes nothing before its first use: a key press, a
+paste, a click, the wheel, or a resize of the window unless it reported a lost
+focus. A window often gets another size right after it opened, for example maximized.
+Claiming both sizes would resize every program twice, and a busy full-screen
+program can miss both changes and stay cut off. Gaining the focus is no first use,
+so a window left untouched stays passive when you come back to it. Pointer motion,
+key releases and lock or media keys are not passed to the program before that,
+since any input makes the core apply the size of the window it came from. The
+first use claims every tiled pane once, before the key or click goes on. A pane
+whose screen has not arrived yet is claimed when it does, because its width depends
+on whether the program shows a scrollbar, and typed input waits for it. A window
+used before its terminals arrive claims them when they do. This holds without any
+other window too: the terminals keep the size of the last one until the new one is
+used. A terminal nobody sized before takes the size of the first window showing it.
+A client that restarted itself into an installed version (`HC_TUI_RESTARTED` holds
+its pid) and a reconnect to the core claim nothing by themselves either, but such a
+window does not wait for a first use: gaining the focus is enough. A foreign size report
 drops local ownership, so a client without a new focus or input never fights back.
 When an active viewer detaches, the remaining viewers restore their size
 automatically. If an authorized allocation change arrives during attach, the

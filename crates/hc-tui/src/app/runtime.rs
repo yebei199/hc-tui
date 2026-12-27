@@ -15,6 +15,7 @@ impl App {
             return Ok(());
         }
         let size = term.size()?;
+        self.notice_resize(size.width, size.height);
         self.sync_tiled_geometry(size.width, size.height);
         // The same lifecycle ratatui's `try_draw` runs, except the
         // resolved host cursor is handed to the backend between compose

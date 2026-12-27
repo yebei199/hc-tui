@@ -275,39 +275,54 @@ impl Pane {
                 leave_live(live);
                 self.arm_down(spec, why, 0, now);
             }
-            Output::SizeControl { cols, rows, leads } => {
-                // Ordered grid and leadership notice before subsequent DATA.
-                // Ordinary resizes do not trigger replacement paints; apply
-                // the grid in place to preserve soft wraps.
-                let grid = (cols.max(1), rows.max(1));
-                live.core_grid = grid;
-                live.resize_echoes.reported(grid);
-                if live.spec.role != Role::Observe {
-                    live.size_owned = leads;
-                    if leads {
-                        live.registered_grid = grid;
-                    } else if live.desired_focus == Some(true) {
-                        live.desired_focus = None;
-                    }
-                }
-                self.vt_grid = grid;
-                if live.paint_gate.await_paint() {
-                    if let Some(staging::Staging::Cold(cold)) = &mut live.staging
-                        && cold.vt.size() != Ok(grid)
-                        && let Err(e) = cold.vt.resize(grid.0, grid.1)
-                    {
-                        live.vt_broken = Some(format!("resize: {e}"));
-                    }
-                } else if let Some(vt) = &mut self.vt
-                    && vt.size() != Ok(grid)
-                    && let Err(e) = vt.resize(grid.0, grid.1)
-                {
-                    live.vt_broken = Some(format!("resize: {e}"));
-                }
-            }
+            Output::SizeControl { cols, rows, leads } => self.on_size_control(cols, rows, leads),
             Output::Control { .. } => {}
         }
         true
+    }
+
+    fn on_size_control(&mut self, cols: u16, rows: u16, leads: bool) {
+        let State::Live(live) = &mut self.state else {
+            return;
+        };
+        // Ordered grid and leadership notice before subsequent DATA.
+        // Ordinary resizes do not trigger replacement paints; apply
+        // the grid in place to preserve soft wraps.
+        let grid = (cols.max(1), rows.max(1));
+        live.core_grid = grid;
+        live.resize_echoes.reported(grid);
+        live.leads_known = true;
+        if live.spec.role != Role::Observe {
+            live.size_owned = leads;
+            if leads {
+                live.registered_grid = grid;
+            } else {
+                if live.desired_focus == Some(true) {
+                    live.desired_focus = None;
+                }
+                // The layout changed while this viewer led, or might have.
+                if self.stated != self.allocated {
+                    self.stated = self.allocated;
+                    live.desired_facts =
+                        Some(sizing::display_facts_with_size(&self.host, self.allocated));
+                }
+            }
+        }
+        self.vt_grid = grid;
+        if live.paint_gate.await_paint() {
+            if let Some(staging::Staging::Cold(cold)) = &mut live.staging
+                && cold.vt.size() != Ok(grid)
+                && let Err(e) = cold.vt.resize(grid.0, grid.1)
+            {
+                live.vt_broken = Some(format!("resize: {e}"));
+            }
+        } else if let Some(vt) = &mut self.vt
+            && vt.size() != Ok(grid)
+            && let Err(e) = vt.resize(grid.0, grid.1)
+        {
+            live.vt_broken = Some(format!("resize: {e}"));
+        }
+        self.push_controls();
     }
 
     /// Queues an automatic reply; a Full writer parks it (bounded) and

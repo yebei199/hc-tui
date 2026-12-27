@@ -125,6 +125,10 @@ pub struct Pane {
     vt_grid: (u16, u16),
     /// Allocated inner size as last reported by the layout.
     allocated: (u16, u16),
+    /// The size the core knows from this viewer: from its attach, its last claim
+    /// or its facts. The core resizes the program to the facts of the viewer
+    /// that leads, so this one follows `allocated` only when that is meant.
+    stated: (u16, u16),
     outer_focus: Option<bool>,
     focus_changed_disconnected: bool,
     allocation_changed_disconnected: bool,
@@ -177,6 +181,8 @@ pub struct Pane {
     /// held here until the frame closes, so the VT never shows half of
     /// one.
     sync_output: sync_output::SyncOutput,
+    /// Human input waits until the app allocated the pane's final size.
+    input_held: bool,
     /// Attach attempts made (probe).
     pub attaches: u64,
 }
@@ -217,6 +223,7 @@ impl Pane {
             render_cache: None,
             vt_grid: (80, 24),
             allocated: (80, 24),
+            stated: (80, 24),
             outer_focus: None,
             focus_changed_disconnected: false,
             allocation_changed_disconnected: false,
@@ -237,6 +244,7 @@ impl Pane {
             kitty_graphics: false,
             image_generation: 0,
             sync_output: sync_output::SyncOutput::default(),
+            input_held: false,
             attaches: 0,
         }
     }

@@ -64,11 +64,7 @@ impl Pane {
         let negotiated = attach.resize_notifications();
         let size_control = attach.size_control();
         let desired_facts = if spec.role != Role::Observe {
-            if size_control && passive && requested_grid != self.allocated {
-                Some(self.display_facts_with_size())
-            } else {
-                self.display_facts(size_control)
-            }
+            sizing::display_facts(&self.host, self.stated, size_control)
         } else {
             None
         };
@@ -101,6 +97,7 @@ impl Pane {
             open_size: intent.size,
             size_owned,
             force_size_claim: false,
+            leads_known: false,
             resize_echoes: Default::default(),
             desired_size: None,
             desired_focus: if silent || !size_owned {

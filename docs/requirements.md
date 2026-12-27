@@ -124,8 +124,9 @@ Unofficial. Not affiliated with or endorsed by the Herdr project.
     real tab entry, focus or allocation changes may reclaim size;
   - the outer window that has the focus decides: gaining it, or resizing the window or switching its tab while it
     has it, claims every tiled pane shown (user decision, 2026-12-24);
-  - a window just opened counts as focused until it first shows a terminal, unless it reports a lost focus; a client
-    that restarted itself or reconnected does not;
+  - a window just opened claims nothing before its first use (typing, a click, scrolling, or a resize unless it lost
+    the focus), also when no other window is open; the first use claims every tiled pane shown, and the focus counts
+    from then on (user decision, 2026-12-27); a client that restarted itself or reconnected claims nothing by itself;
   - off-tab recent panes display through `observe` wires and keep the size lease they had while visible, so a program
     isn't resized when you switch away and back (user decision, 2026-11-09); peek panes stay strictly `observe`; the worker popup is interactive;
   - when another client owns the size, show a banner and offer "take control";

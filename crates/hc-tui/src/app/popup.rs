@@ -5,7 +5,7 @@
 //! the tab that opened them: leaving the tab (or losing the terminal)
 //! dismisses them — the reference's `popup_owner_tab_id` rule.
 use super::input::{MouseButton, MouseEventKind, MouseInput, TerminalKey};
-use super::pane::{Pane, Role, Spec};
+use super::pane::{OpenIntent, Pane, Role, Spec};
 use super::worker_popup::WorkerPopup;
 use super::*;
 use crate::app::creation::program_env;
@@ -16,8 +16,12 @@ use ratatui::layout::Rect;
 use std::collections::BTreeMap;
 
 /// Fit an attach to resolved popup terminal cells.
-pub(super) fn popup_fit(pane: &mut Pane, geometry: crate::popup_size::PopupResolvedGeometry) {
-    pane.allocated(geometry.terminal_cols, geometry.terminal_rows);
+pub(super) fn popup_fit(
+    pane: &mut Pane,
+    geometry: crate::popup_size::PopupResolvedGeometry,
+    intent: OpenIntent,
+) {
+    pane.allocate(geometry.terminal_cols, geometry.terminal_rows, intent.size);
 }
 
 fn vt_scroll_metrics(vt: &hc_vt::Vt) -> Option<crate::chrome::scroll::ScrollMetrics> {
@@ -287,7 +291,7 @@ impl App {
         let mut pane = self.new_image_pane();
         let area = self.popup_geometry_area(false);
         if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
-            popup_fit(&mut pane, geometry);
+            popup_fit(&mut pane, geometry, OpenIntent::LOCAL);
         }
         pane.want(Some(Spec {
             terminal: terminal.clone(),
@@ -496,15 +500,19 @@ impl App {
         let float_area = self.float_area();
         let persistent = self.popup.as_ref().is_some_and(|popup| popup.persistent);
         let area = self.popup_geometry_area(persistent);
+        let intent = self.float_intent();
         if let Some(popup) = self.popup.as_mut() {
             let (width, height) = popup_dimensions(&self.live, popup);
             popup.width = width;
             popup.height = height;
             if let Some(geometry) = resolve_popup_geometry(width, height, area) {
                 let target = (geometry.terminal_cols, geometry.terminal_rows);
-                if popup.pane.allocated_size() != target {
+                let changed = popup.pane.allocated_size() != target;
+                if changed {
                     self.popup_selection = None;
-                    popup_fit(&mut popup.pane, geometry);
+                }
+                if changed || self.sizing.first_use() {
+                    popup_fit(&mut popup.pane, geometry, intent);
                 }
             }
         }

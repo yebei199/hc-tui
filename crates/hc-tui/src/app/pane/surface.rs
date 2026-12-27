@@ -9,8 +9,7 @@ impl Pane {
         self.host = host;
         if let State::Live(live) = &mut self.state
             && live.spec.role != Role::Observe
-            && let Some(display) =
-                sizing::display_facts(&self.host, self.allocated, live.size_control)
+            && let Some(display) = sizing::display_facts(&self.host, self.stated, live.size_control)
             && live.sent_facts.as_ref() != Some(&display)
         {
             live.desired_facts = Some(display);

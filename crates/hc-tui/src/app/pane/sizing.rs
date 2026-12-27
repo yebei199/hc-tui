@@ -31,7 +31,8 @@ pub(super) fn display_facts(
 impl Pane {
     /// Records the pane's allocated inner area using the default claiming
     /// intent (deliberate local geometry change).
-    pub fn allocated(&mut self, cols: u16, rows: u16) {
+    #[cfg(test)]
+    pub(crate) fn allocated(&mut self, cols: u16, rows: u16) {
         self.allocate(cols, rows, SizeIntent::Claim);
     }
 
@@ -39,15 +40,19 @@ impl Pane {
     ///
     /// - Seeding an `Idle` pane records the geometry for the next attach
     ///   without setting disconnected resize flags.
-    /// - A `SizeIntent::Passive` update records local geometry without
-    ///   sending `RESIZE` or setting `allocation_changed_disconnected`,
-    ///   leaving `registered_grid` at the last size acknowledged by the core.
+    /// - A `SizeIntent::Passive` update records local geometry and never resizes
+    ///   the program: no `RESIZE`, no `allocation_changed_disconnected`, and no
+    ///   size facts on the wire that leads. `registered_grid` stays at the last
+    ///   size acknowledged by the core.
     /// - A `SizeIntent::Claim` update queues a `RESIZE` on live `Active` /
     ///   `SizeLease` wires and remembers disconnected changes while `Opening`,
     ///   `Down`, or `Gone`.
     pub(crate) fn allocate(&mut self, cols: u16, rows: u16, intent: SizeIntent) {
         let changed = self.allocated != (cols, rows);
         self.allocated = (cols, rows);
+        if intent == SizeIntent::Claim {
+            self.stated = self.allocated;
+        }
         match &mut self.state {
             State::Idle => {}
             State::Opening {
@@ -70,7 +75,9 @@ impl Pane {
                     return;
                 }
                 if intent == SizeIntent::Passive {
-                    if live.size_control && changed {
+                    // The core applies the size facts of the viewer that leads.
+                    if live.leads_known && changed && !live.size_owned {
+                        self.stated = self.allocated;
                         live.desired_facts =
                             Some(display_facts_with_size(&self.host, self.allocated));
                         self.push_controls();
@@ -95,19 +102,6 @@ impl Pane {
     /// The last layout allocation reported to this pane.
     pub(crate) fn allocated_size(&self) -> (u16, u16) {
         self.allocated
-    }
-
-    /// Host display facts paired with this pane's preferred grid (`FACTS.size`).
-    /// Only sent on negotiated `size_control` wires so older cores never see
-    /// the extra field.
-    pub(super) fn display_facts_with_size(&self) -> hc_proto::terminal::Display {
-        display_facts_with_size(&self.host, self.allocated)
-    }
-
-    /// Host display facts when probed, attaching preferred `size` only on
-    /// negotiated `size_control` wires so deduplication stays consistent.
-    pub(super) fn display_facts(&self, include_size: bool) -> Option<hc_proto::terminal::Display> {
-        display_facts(&self.host, self.allocated, include_size)
     }
 
     /// Returns `(terminal, grid)` while this pane actively owns PTY size for

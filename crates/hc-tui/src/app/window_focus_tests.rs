@@ -12,6 +12,10 @@ struct Desk {
     requests: Requests,
     /// The typing viewer wires that were opened, newest last.
     wires: Vec<(testcore::FakeCore, AttachParams)>,
+    /// The wires that only show a terminal.
+    screens: Vec<testcore::FakeCore>,
+    /// What the program shows when a viewer attaches.
+    paint: &'static [u8],
 }
 
 impl Desk {
@@ -26,6 +30,8 @@ impl Desk {
             term: Terminal::new(TestBackend::new(120, 40)).expect("a test terminal"),
             requests,
             wires: Vec::new(),
+            screens: Vec::new(),
+            paint: b"\x1b[?9001l",
         };
         desk.app.focused = Some("t1".into());
         desk.app.refresh_projection();
@@ -37,6 +43,7 @@ impl Desk {
     async fn turn(&mut self) {
         loop {
             draw_now(&mut self.app, &mut self.term);
+            self.app.sync_observers();
             let next = timeout(Duration::from_millis(60), self.requests.recv()).await;
             let Ok(Some((mut core, params))) = next else {
                 break;
@@ -50,8 +57,10 @@ impl Desk {
             let known = serde_json::to_value(known).expect("a plain record");
             core.serve_attach(testcore::attach_result(CH, known, true))
                 .await;
-            core.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
-            if !params.observe {
+            core.send_stream(CH, Kind::Data, self.paint).await;
+            if params.observe {
+                self.screens.push(core);
+            } else {
                 self.wires.push((core, params));
             }
             timeout(testcore::DEADLINE, async {
@@ -101,14 +110,18 @@ impl Desk {
         ids
     }
 
-    /// The core reports that another client gave `terminal` its size.
-    async fn taken_away(&mut self, terminal: &str, (cols, rows): (u16, u16)) {
+    async fn report_size(&mut self, terminal: &str, (cols, rows): (u16, u16)) {
         let payload = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
         for (core, params) in &mut self.wires {
             if params.terminal == terminal {
                 core.send_stream(CH, Kind::Resize, &payload).await;
             }
         }
+    }
+
+    /// The core reports that another client gave `terminal` its size.
+    async fn taken_away(&mut self, terminal: &str, size: (u16, u16)) {
+        self.report_size(terminal, size).await;
         let given_up = async {
             while self.app.sizing.owns(terminal) {
                 self.turn().await;
@@ -209,9 +222,13 @@ async fn claims_on_arrival(before: impl FnOnce(&mut App)) -> testcore::FakeCore 
         .replace(2, vec![make_term("t1", "tab1", 1, 150, 45)]);
     app.reconcile_published_view();
     draw_now(&mut app, &mut term);
-    assert!(app.sizing.owns("t1"));
     let (mut active, _) = serve_until(&mut requests, &app, "t1", false).await;
-    while app.pane.size_owned_grid().is_none() || app.pane.is_passive_size().is_some() {
+    active.send_stream(CH, Kind::Data, b"\x1b[?9001l").await;
+    loop {
+        draw_now(&mut app, &mut term);
+        if app.pane.size_owned_grid().is_some() && app.pane.is_passive_size().is_none() {
+            break;
+        }
         drive_one(&mut app).await;
     }
     drain_events(&mut app).await;
@@ -262,80 +279,5 @@ async fn losing_the_focus_ends_a_press_and_gaining_it_or_a_resize_claims_the_siz
     assert_eq!(desk.claimed().await, ["t1", "t2"]);
 }
 
-const PID: u32 = 4242;
-
-/// The environment of a process that `restarted` says restarted itself.
-fn launched(restarted: Option<u32>) -> hc_proto::endpoint::Env {
-    restarted
-        .map(|pid| ("HC_TUI_RESTARTED".into(), pid.to_string().into()))
-        .into_iter()
-        .collect()
-}
-
-/// A desk whose window a person just opened.
-async fn opened() -> Desk {
-    let mut desk = Desk::new().await;
-    desk.app.note_launch(&launched(None), PID);
-    desk
-}
-
-/// Resizes the window: the next event that would claim in a focused one.
-fn resize(desk: &mut Desk) {
-    desk.term = Terminal::new(TestBackend::new(100, 30)).expect("a test terminal");
-    desk.input(UiEvent::Resize {
-        cols: 100,
-        rows: 30,
-    });
-}
-
-#[tokio::test]
-async fn a_window_just_opened_claims_what_it_first_shows_once() {
-    let mut desk = opened().await;
-    assert_eq!(desk.claimed().await, ["t1", "t2"]);
-    // Somebody else takes over, and this window never heard of its focus.
-    desk.taken_away("t1", (90, 20)).await;
-    desk.taken_away("t2", (90, 20)).await;
-    resize(&mut desk);
-    assert!(desk.claimed().await.is_empty());
-}
-
-#[tokio::test]
-async fn a_window_that_reported_no_focus_before_showing_anything_claims_nothing() {
-    let mut desk = opened().await;
-    desk.input(UiEvent::Focus(false));
-    assert!(desk.claimed().await.is_empty());
-}
-
-#[tokio::test]
-async fn a_client_that_restarted_itself_claims_nothing() {
-    let mut desk = Desk::new().await;
-    desk.app.note_launch(&launched(Some(PID)), PID);
-    assert!(desk.claimed().await.is_empty());
-    resize(&mut desk);
-    assert!(desk.claimed().await.is_empty());
-}
-
-#[tokio::test]
-async fn a_client_started_from_a_restarted_one_counts_as_opened() {
-    let mut desk = Desk::new().await;
-    desk.app.note_launch(&launched(Some(PID - 1)), PID);
-    assert_eq!(desk.claimed().await, ["t1", "t2"]);
-}
-
-#[tokio::test]
-async fn a_core_that_restarted_is_not_claimed_again() {
-    let mut desk = opened().await;
-    desk.claimed().await;
-    desk.taken_away("t1", (90, 20)).await;
-    desk.taken_away("t2", (90, 20)).await;
-    desk.app.view.core.as_mut().expect("a core").id = "id-host-b".into();
-    desk.app.reconcile_published_view();
-    resize(&mut desk);
-    let claims = desk.claimed().await;
-    assert!(claims.is_empty(), "{claims:?}");
-}
-
-#[tokio::test]
-async fn a_window_opened_before_its_terminals_arrive_claims_them() {
-    claims_on_arrival(|app| app.note_launch(&launched(None), PID)).await;
-}
+#[path = "first_use_tests.rs"]
+mod first_use;

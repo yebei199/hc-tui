@@ -10,7 +10,7 @@
 //! and size it from its current binding.
 
 use super::float_reconcile::resolve_float_size;
-use super::pane::{Role, Spec};
+use super::pane::{OpenIntent, Role, Spec};
 use super::popup::{FLOAT_COMMAND_LABEL, FLOAT_OWNER_LABEL, POPUP_LABEL, PopupState, popup_fit};
 use super::*;
 use crate::config::CustomCommandKeybind;
@@ -209,6 +209,16 @@ impl App {
         resolve_float_size(&self.live, command, width, height)
     }
 
+    /// Floats outlive the window that opened them. One that comes back in a
+    /// window nobody used yet keeps its size.
+    pub(super) fn float_intent(&self) -> OpenIntent {
+        if self.sizing.untouched() {
+            OpenIntent::PASSIVE
+        } else {
+            OpenIntent::LOCAL
+        }
+    }
+
     fn clear_owner_restore(&mut self, owner: &str) {
         for (other_key, other) in self.floats.iter_mut() {
             if other_key.owner == owner {
@@ -236,13 +246,17 @@ impl App {
         let key = popup.key.expect("persistent popups carry a key");
         let (width, height) = self.float_size(&key.command, popup.width, popup.height);
         let mut pane = popup.pane;
+        let intent = self.float_intent();
         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
-            popup_fit(&mut pane, geometry);
+            popup_fit(&mut pane, geometry, intent);
         }
-        pane.want(Some(Spec {
-            terminal: popup.terminal.clone(),
-            role: Role::SizeLease,
-        }));
+        pane.want_with_intent(
+            Some(Spec {
+                terminal: popup.terminal.clone(),
+                role: Role::SizeLease,
+            }),
+            intent,
+        );
         pane.on_view(&self.view);
         // Nothing draws a hidden float: its images leave the host with the
         // next frame, and the retained screen must not hold their pixels.
@@ -278,13 +292,17 @@ impl App {
             .remove(&entry.terminal)
             .unwrap_or_else(|| self.new_pane());
         pane.set_kitty_graphics(self.host_graphics_enabled());
+        let intent = self.float_intent();
         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
-            popup_fit(&mut pane, geometry);
+            popup_fit(&mut pane, geometry, intent);
         }
-        pane.want(Some(Spec {
-            terminal: entry.terminal.clone(),
-            role: Role::Active,
-        }));
+        pane.want_with_intent(
+            Some(Spec {
+                terminal: entry.terminal.clone(),
+                role: Role::Active,
+            }),
+            intent,
+        );
         pane.on_view(&self.view);
         self.popup = Some(PopupState {
             pane,
@@ -313,13 +331,17 @@ impl App {
     ) {
         let (width, height) = self.float_size(&key.command, width, height);
         let mut pane = self.new_image_pane();
+        let intent = self.float_intent();
         if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
-            popup_fit(&mut pane, geometry);
+            popup_fit(&mut pane, geometry, intent);
         }
-        pane.want(Some(Spec {
-            terminal: terminal.clone(),
-            role: Role::Active,
-        }));
+        pane.want_with_intent(
+            Some(Spec {
+                terminal: terminal.clone(),
+                role: Role::Active,
+            }),
+            intent,
+        );
         pane.on_view(&self.view);
         self.drop_float(&key, Some(terminal.as_str()));
         // Only the last-shown float of an owner may come back.
@@ -348,6 +370,7 @@ impl App {
         entry.width = width;
         entry.height = height;
         let mut lease = self.new_pane();
+        let intent = self.float_intent();
         let (cols, rows) = resolve_popup_geometry(width, height, self.float_area())
             .map(|geometry| (geometry.terminal_cols, geometry.terminal_rows))
             .or_else(|| {
@@ -357,11 +380,14 @@ impl App {
                     .map(|term| (term.cols, term.rows))
             })
             .unwrap_or((80, 24));
-        lease.allocated(cols.max(1), rows.max(1));
-        lease.want(Some(Spec {
-            terminal: entry.terminal.clone(),
-            role: Role::SizeLease,
-        }));
+        lease.allocate(cols.max(1), rows.max(1), intent.size);
+        lease.want_with_intent(
+            Some(Spec {
+                terminal: entry.terminal.clone(),
+                role: Role::SizeLease,
+            }),
+            intent,
+        );
         lease.on_view(&self.view);
         let terminal = entry.terminal.clone();
         self.drop_float(&key, Some(terminal.as_str()));
@@ -397,6 +423,7 @@ impl App {
     /// current binding geometry (or stored fallback) — the percent/cell
     /// request follows the new frame just like the visible popup's refit.
     pub(super) fn floats_resize(&mut self, area: ratatui::layout::Rect) {
+        let intent = self.float_intent();
         for (key, entry) in self.floats.iter_mut() {
             let (width, height) =
                 resolve_float_size(&self.live, &key.command, entry.width, entry.height);
@@ -405,7 +432,7 @@ impl App {
             if let Some(geometry) = resolve_popup_geometry(width, height, area)
                 && let Some(lease) = self.size_leases.get_mut(&entry.terminal)
             {
-                popup_fit(lease, geometry);
+                popup_fit(lease, geometry, intent);
             }
         }
     }

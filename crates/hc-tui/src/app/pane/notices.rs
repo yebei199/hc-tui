@@ -99,6 +99,7 @@ impl Pane {
             live.size_owned = true;
             live.force_size_claim = true;
             live.desired_size = Some(self.allocated);
+            self.stated = self.allocated;
             live.announce_focus(self.outer_focus);
             self.push_controls();
         }

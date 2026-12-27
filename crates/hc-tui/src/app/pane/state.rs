@@ -196,6 +196,9 @@ pub(super) struct Live {
     /// Bypasses same-size deduplication on an explicit takeover or initial
     /// claiming mismatch without erasing `registered_grid`.
     pub(super) force_size_claim: bool,
+    /// The core said who leads (`size_control` only). A passive attach can lead
+    /// from the start, and nobody knows before that.
+    pub(super) leads_known: bool,
     /// Our resize requests the core grid has not reported back yet.
     pub(super) resize_echoes: resize_echo::ResizeEchoes,
     /// Latest authorized size awaiting a send (coalesced on Full).

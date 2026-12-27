@@ -7,6 +7,9 @@ impl App {
     /// to a tracking pane return `false`).
     pub(super) fn on_input(&mut self, ev: UiEvent, width: u16) -> bool {
         self.sync_core_drift();
+        if !self.admit_input(&ev) {
+            return false;
+        }
         self.settle_startup_focus(&ev);
         self.note_user_input(&ev, std::time::Instant::now());
         // While an image read is in flight, terminal-directed input —
@@ -24,43 +27,8 @@ impl App {
         let mode_before = self.mode.clone();
         let mut dirty = true;
         match ev {
-            UiEvent::Resize { cols, rows } => {
-                self.area = (cols, rows);
-                // The rows a drag was measured on are gone.
-                self.end_presses();
-                self.sizing.authorize_local_geometry();
-                // Last frame's overlay hit rectangles no longer match
-                // the screen: the next draw rebuilds them, and a stale
-                // "confirmation visible" never confirms a deletion.
-                self.worktree_hits = Default::default();
-                self.popup_resize();
-                if let Some(geometry) = crate::mouse_geometry::HostGeometry::current() {
-                    let pitch = (
-                        geometry.width_px / u32::from(geometry.cols),
-                        geometry.height_px / u32::from(geometry.rows),
-                    );
-                    if pitch.0 > 0 && pitch.1 > 0 {
-                        self.on_host_reply(crate::host::HostReply::CellSize {
-                            width_px: pitch.0,
-                            height_px: pitch.1,
-                        });
-                    }
-                }
-            }
-            UiEvent::Focus(focused) => {
-                self.outer_focused = Some(focused);
-                if focused {
-                    // The next draw claims the size of everything shown.
-                    self.sizing.authorize_local_geometry();
-                    let _ = (self.host_control)(crate::host::SCHEME_QUERY.as_bytes());
-                    self.mark_active_seen();
-                } else {
-                    // The release may go to another window.
-                    self.end_presses();
-                    self.release_pane_leases();
-                }
-                self.pane.focused(focused);
-            }
+            UiEvent::Resize { cols, rows } => self.on_host_resize(cols, rows),
+            UiEvent::Focus(focused) => self.on_host_focus(focused),
             UiEvent::Paste(text) => {
                 // Paste is never parsed as UI keys. The image bridge
                 // claims an empty paste (image-only Ctrl+Shift+V) or a
@@ -145,6 +113,46 @@ impl App {
             self.persist_focus();
         }
         dirty || self.focused != before || self.mode != mode_before
+    }
+
+    fn on_host_resize(&mut self, cols: u16, rows: u16) {
+        self.area = (cols, rows);
+        // The rows a drag was measured on are gone.
+        self.end_presses();
+        self.sizing.host_resized(self.area);
+        // Last frame's overlay hit rectangles no longer match
+        // the screen: the next draw rebuilds them, and a stale
+        // "confirmation visible" never confirms a deletion.
+        self.worktree_hits = Default::default();
+        self.popup_resize();
+        if let Some(geometry) = crate::mouse_geometry::HostGeometry::current() {
+            let pitch = (
+                geometry.width_px / u32::from(geometry.cols),
+                geometry.height_px / u32::from(geometry.rows),
+            );
+            if pitch.0 > 0 && pitch.1 > 0 {
+                self.on_host_reply(crate::host::HostReply::CellSize {
+                    width_px: pitch.0,
+                    height_px: pitch.1,
+                });
+            }
+        }
+    }
+
+    fn on_host_focus(&mut self, focused: bool) {
+        self.outer_focused = Some(focused);
+        if focused {
+            // The next draw claims the size of everything shown.
+            self.sizing.authorize_local_geometry();
+            let _ = (self.host_control)(crate::host::SCHEME_QUERY.as_bytes());
+            self.mark_active_seen();
+        } else {
+            self.sizing.lose_focus();
+            // The release may go to another window.
+            self.end_presses();
+            self.release_pane_leases();
+        }
+        self.pane.focused(focused);
     }
 
     /// Overlays with no text field that sit over the pane (when no popup

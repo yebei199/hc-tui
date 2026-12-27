@@ -60,7 +60,7 @@ impl App {
         // must not resize panes the confirmed layout will cover. Geometry
         // still draws; size claims wait for the write to settle.
         let settling = self.pending_actions > 0;
-        let window_focused = self.outer_focused.unwrap_or(self.sizing.just_opened());
+        let window_focused = self.outer_focused == Some(true) || self.sizing.first_use();
         let mut shown = false;
         self.sizing
             .sync_ownership(&self.pane, &self.size_leases, &self.view);
@@ -70,15 +70,22 @@ impl App {
                 .map(|pane| pane_geometry::inner_for(pane, &info, self.shell.pane_scrollbars).0)
                 .unwrap_or_else(|| crate::chrome::panes::pane_inner_rect(info.rect, info.borders));
             let (cols, rows) = (inner.width.max(1), inner.height.max(1));
+            let painted = self
+                .displayed_pane(&info.id)
+                .is_some_and(|pane| pane.has_fresh_paint());
             let (alloc_intent, lease_open_intent) = self.sizing.tiled_pane_intent(
                 &info.id,
                 (cols, rows),
                 settling,
                 window_focused,
+                painted,
                 &self.view,
             );
             if info.is_focused && !settling {
                 self.pane.allocate(cols, rows, alloc_intent);
+                if painted {
+                    self.pane.hold_input(false);
+                }
             }
             if !settling && let Some(pane) = self.observers.get_mut(&info.id) {
                 pane.allocate(cols, rows, SizeIntent::Passive);
@@ -109,8 +116,8 @@ impl App {
                 lease.allocate(cols, rows, alloc_intent);
             }
         }
-        self.sizing.finish_geometry_pass(settling, shown);
         self.sync_popup_geometry();
+        self.sizing.finish_geometry_pass(settling, shown);
         for lease in self.size_leases.values_mut() {
             lease.on_view(&self.view);
         }

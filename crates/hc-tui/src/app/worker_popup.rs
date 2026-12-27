@@ -3,7 +3,7 @@
 //! without moving focus. The popup is an active attach: keys type into the
 //! worker, and closing it only detaches — the worker keeps running.
 use super::input::TerminalKey;
-use super::pane::{Role, Spec};
+use super::pane::{OpenIntent, Role, Spec};
 use super::popup::{PopupState, popup_fit};
 use super::*;
 use crate::chrome::snapshot::{ClientEndpointId, ClientShellAgent, ClientShellSnapshot};
@@ -157,7 +157,7 @@ impl App {
         pane.on_view(&self.view);
         let (width, height) = (Some(PopupSize::Percent(80)), Some(PopupSize::Percent(80)));
         if let Some(geometry) = resolve_popup_geometry(width, height, self.frame_area()) {
-            popup_fit(&mut pane, geometry);
+            popup_fit(&mut pane, geometry, OpenIntent::LOCAL);
         }
         self.popup = Some(PopupState {
             pane,
