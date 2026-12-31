@@ -22,10 +22,10 @@ A focus reported before the terminals arrived counts for the first ones shown.
 Otherwise terminals that report no focus behave as before.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 66801c5..2047f8c 100644
+index e7bff01..c18bef2 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -18,6 +18,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -113,6 +113,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Changed
  
@@ -34,23 +34,23 @@ index 66801c5..2047f8c 100644
  
  ### Fixed
 diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
-index 3c605b8..de2e2ed 100644
+index c6f41b6..3401a91 100644
 --- a/crates/hc-tui/src/app/input_dispatch.rs
 +++ b/crates/hc-tui/src/app/input_dispatch.rs
-@@ -50,6 +50,8 @@ impl App {
-             UiEvent::Focus(focused) => {
+@@ -53,6 +53,8 @@ impl App {
+                 let was_focused = self.outer_focused;
                  self.outer_focused = Some(focused);
                  if focused {
 +                    // The next draw claims the size of everything shown.
 +                    self.sizing.authorize_local_geometry();
                      let _ = (self.host_control)(crate::host::SCHEME_QUERY.as_bytes());
-                     self.mark_active_seen();
-                 } else {
+                     let cooled_down = self.last_mode_reassert.is_none_or(|at| {
+                         Instant::now().saturating_duration_since(at)
 diff --git a/crates/hc-tui/src/app/pane/intent_tests.rs b/crates/hc-tui/src/app/pane/intent_tests.rs
-index 492502e..577a580 100644
+index 1290bb8..6e72e91 100644
 --- a/crates/hc-tui/src/app/pane/intent_tests.rs
 +++ b/crates/hc-tui/src/app/pane/intent_tests.rs
-@@ -304,3 +304,23 @@ async fn claiming_allocate_at_same_grid_upgrades_passive_opening_attach() {
+@@ -437,3 +437,23 @@ async fn claiming_allocate_at_same_grid_upgrades_passive_opening_attach() {
      assert_eq!(pane.size_owned_grid(), Some(("t7", (100, 30))));
      assert_eq!(pane.is_passive_size(), None);
  }
@@ -90,12 +90,12 @@ index a7194b6..c57eeca 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/pane/size_control_tests.rs b/crates/hc-tui/src/app/pane/size_control_tests.rs
-index 7947ff2..dbaeac7 100644
+index d72e1a9..f37563f 100644
 --- a/crates/hc-tui/src/app/pane/size_control_tests.rs
 +++ b/crates/hc-tui/src/app/pane/size_control_tests.rs
-@@ -214,3 +214,28 @@ fn without_mode_2048_replies_strips_only_csi_48_t() {
-         b"\x1b[48;t\x1b[48;24;80"
-     );
+@@ -261,3 +261,28 @@ async fn size_control_lost_close_reconnects_and_renegotiates() {
+     paint(&mut pane, &mut rx, &mut core2, b"after").await;
+     assert!(pane.notice().is_none());
  }
 +
 +#[tokio::test]
@@ -147,7 +147,7 @@ index 8aede76..d4e648f 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/pane/state.rs b/crates/hc-tui/src/app/pane/state.rs
-index d57baf3..ae61978 100644
+index af851f6..9c6dd5b 100644
 --- a/crates/hc-tui/src/app/pane/state.rs
 +++ b/crates/hc-tui/src/app/pane/state.rs
 @@ -216,6 +216,17 @@ pub(super) struct Live {
@@ -188,7 +188,7 @@ index c27a818..498253b 100644
      pub(crate) fn set_relaunch(&mut self, env: &Env) {
          // A relative name would be searched on `PATH` by `exec`, not here.
 diff --git a/crates/hc-tui/src/app/shared_focus.rs b/crates/hc-tui/src/app/shared_focus.rs
-index f257327..0fd0cc1 100644
+index 7dd37b2..d5c4bc1 100644
 --- a/crates/hc-tui/src/app/shared_focus.rs
 +++ b/crates/hc-tui/src/app/shared_focus.rs
 @@ -105,6 +105,8 @@ impl App {
@@ -201,7 +201,7 @@ index f257327..0fd0cc1 100644
              self.layout_seen = Some(stamp);
          }
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index a08cb83..d8efe91 100644
+index 92cc1dd..d23dce2 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
 @@ -353,8 +353,9 @@ async fn passive_pane_stays_silent_on_resize_and_focus_until_input_then_claims_a
@@ -240,7 +240,7 @@ index a08cb83..d8efe91 100644
      app.sizing.authorize_local_geometry();
      term.backend_mut().resize(115, 36);
      draw_now(&mut app, &mut term);
-@@ -995,3 +996,6 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
+@@ -1001,3 +1002,6 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
  }
  #[path = "startup_and_size_tests.rs"]
  mod startup_and_size;
@@ -248,7 +248,7 @@ index a08cb83..d8efe91 100644
 +#[path = "window_focus_tests.rs"]
 +mod window_focus;
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index 6d018ad..9a56df4 100644
+index 9c190f0..9d035db 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
 @@ -45,6 +45,7 @@ pub(super) struct SizingState {
@@ -257,7 +257,7 @@ index 6d018ad..9a56df4 100644
      local_layout_geometry: bool,
 +    just_opened: bool,
      local_focus_epoch: u64,
-     submitted_epochs: BTreeMap<u64, u64>,
+     submitted_epochs: BTreeMap<ActionId, u64>,
      pub(super) pending_effect: Option<PendingLocalEffect>,
 @@ -58,6 +59,7 @@ impl SizingState {
              claim_next: BTreeSet::new(),
@@ -286,7 +286,7 @@ index 6d018ad..9a56df4 100644
      /// Explicit local layout mutation on the focused tab (split, ratio drag,
      /// zoom, or local close). Authorizes sizing the visible panes of that tab
      /// once the write settles.
-@@ -271,11 +285,16 @@ impl SizingState {
+@@ -277,11 +291,16 @@ impl SizingState {
      }
  
      /// Per-pane sizing and new-lease open intent for one visible tiled pane.
@@ -303,7 +303,7 @@ index 6d018ad..9a56df4 100644
          view: &View,
      ) -> (SizeIntent, OpenIntent) {
          if settling {
-@@ -289,7 +308,8 @@ impl SizingState {
+@@ -295,7 +314,8 @@ impl SizingState {
              let lagged = std::mem::take(&mut size.holder_lags);
              self.local_geometry || lagged || size.requested != alloc
          });
@@ -313,7 +313,7 @@ index 6d018ad..9a56df4 100644
          if claim {
              self.record_claimed(id, alloc, view);
              (SizeIntent::Claim, OpenIntent::LOCAL)
-@@ -307,9 +327,12 @@ impl SizingState {
+@@ -313,9 +333,12 @@ impl SizingState {
  
      /// Consumes geometry authorization after a settled draw pass once no
      /// creation focus is still waiting to land.
@@ -329,13 +329,13 @@ index 6d018ad..9a56df4 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/tiled_geometry.rs b/crates/hc-tui/src/app/tiled_geometry.rs
-index db59b7f..5b259b9 100644
+index d10bf29..355ae68 100644
 --- a/crates/hc-tui/src/app/tiled_geometry.rs
 +++ b/crates/hc-tui/src/app/tiled_geometry.rs
 @@ -60,6 +60,8 @@ impl App {
          // must not resize panes the confirmed layout will cover. Geometry
          // still draws; size claims wait for the write to settle.
-         let settling = self.pending_actions > 0;
+         let settling = self.pending_layout_actions() > 0;
 +        let window_focused = self.outer_focused.unwrap_or(self.sizing.just_opened());
 +        let mut shown = false;
          self.sizing
@@ -723,17 +723,17 @@ index 0000000..76bb72a
 +    claims_on_arrival(|app| app.note_launch(&launched(None), PID)).await;
 +}
 diff --git a/crates/hc-tui/src/cli.rs b/crates/hc-tui/src/cli.rs
-index 4171035..67b43c8 100644
+index b2b62fe..ec5b8c6 100644
 --- a/crates/hc-tui/src/cli.rs
 +++ b/crates/hc-tui/src/cli.rs
-@@ -214,6 +214,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
+@@ -217,6 +217,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
  
      app.set_operations(rpc);
      app.set_relaunch(env);
 +    app.note_launch(env, std::process::id());
      apply_endpoint_app(&mut app, endpoint, env);
  
-     let backend =
+     let backend = crate::ansi::AnsiBackend::new(host_out.frame_writer());
 diff --git a/crates/hc-tui/src/restart.rs b/crates/hc-tui/src/restart.rs
 index e2d19d9..1d01b4e 100644
 --- a/crates/hc-tui/src/restart.rs
@@ -800,7 +800,7 @@ index 0f92684..402eff2 100644
 +    assert!(!is_restart(&Env::default(), own));
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 86c43a5..b78b3ca 100644
+index 911ee3b..abe4f55 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -232,7 +232,8 @@ moved by then. Size ownership is tracked per terminal automatically: a locally
@@ -842,10 +842,10 @@ index 3ee0286..f27eb93 100644
      isn't resized when you switch away and back (user decision, 2026-11-09); peek panes stay strictly `observe`; the worker popup is interactive;
    - when another client owns the size, show a banner and offer "take control";
 diff --git a/docs/runtime.md b/docs/runtime.md
-index 086c713..ce7de26 100644
+index 32a935d..e4c54c2 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -159,8 +159,19 @@ on outer window resizes, sidebar drags, tab switches and layout changes of
+@@ -165,8 +165,19 @@ on outer window resizes, sidebar drags, tab switches and layout changes of
  another client or a headless command, as long as no other client changed their
  size. Terminals owned by another client (or opened passively after startup or
  recovery) attach with `resumed: true`, suppress standalone `FOCUS(true)`, and

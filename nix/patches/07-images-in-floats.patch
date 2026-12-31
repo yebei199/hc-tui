@@ -8,10 +8,10 @@ painted over them. They go away when the popup closes or the float hides.
 An open popup also follows changes of the host's colors and cell size.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 6e5dabe..df7db59 100644
+index 924dba6..44d1de8 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -12,6 +12,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -107,6 +107,7 @@ All notable changes to hc-tui are documented here. The format follows
  - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
  - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
  - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
@@ -20,7 +20,7 @@ index 6e5dabe..df7db59 100644
  ### Changed
  
 diff --git a/README.md b/README.md
-index 7f5be72..b748854 100644
+index ba61bd0..b91c4ec 100644
 --- a/README.md
 +++ b/README.md
 @@ -131,7 +131,7 @@ See [docs/install.md](docs/install.md) for checksum tools, package-manager safeg
@@ -33,10 +33,10 @@ index 7f5be72..b748854 100644
          <li><strong>Seamless overlay cropping &amp; alt-screen replay:</strong> inline images crop cleanly around popups, peeks, floats, menus, dialogs, Quick Preview, toasts, and selections without re-uploading pixels, and survive tab switches in full-screen apps (such as Neovim with <code>snacks.nvim</code>).</li>
          <li>Automatic zlib upload compression (<code>o=z</code>), SHA-256 content deduplication, and a bounded 64 MiB / 16-image off-screen LRU cache.</li>
 diff --git a/crates/hc-tui/src/app/float.rs b/crates/hc-tui/src/app/float.rs
-index fc1a399..e7b1d59 100644
+index 4d3dcd0..c10333f 100644
 --- a/crates/hc-tui/src/app/float.rs
 +++ b/crates/hc-tui/src/app/float.rs
-@@ -244,6 +244,9 @@ impl App {
+@@ -246,6 +246,9 @@ impl App {
              role: Role::SizeLease,
          }));
          pane.on_view(&self.view);
@@ -46,7 +46,7 @@ index fc1a399..e7b1d59 100644
          self.size_leases.insert(popup.terminal.clone(), pane);
          self.floats.insert(
              key,
-@@ -274,6 +277,7 @@ impl App {
+@@ -276,6 +279,7 @@ impl App {
              .size_leases
              .remove(&entry.terminal)
              .unwrap_or_else(|| self.new_pane());
@@ -54,7 +54,7 @@ index fc1a399..e7b1d59 100644
          if let Some(geometry) = resolve_popup_geometry(width, height, self.float_area()) {
              popup_fit(&mut pane, geometry);
          }
-@@ -308,7 +312,7 @@ impl App {
+@@ -310,7 +314,7 @@ impl App {
          created_ms: u64,
      ) {
          let (width, height) = self.float_size(&key.command, width, height);
@@ -270,10 +270,10 @@ index b9d9485..4656e43 100644
          let mut hidden: Vec<_> = self
              .observers
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 4002a6f..ef73b20 100644
+index 8817747..c4381ff 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -335,8 +335,8 @@ impl App {
+@@ -348,8 +348,8 @@ impl App {
      /// pane the app owns — focused, cached observer, popup, peek, float,
      /// size lease — is born here so no site can forget them.
      ///
@@ -284,7 +284,7 @@ index 4002a6f..ef73b20 100644
      pub(crate) fn new_pane(&self) -> pane::Pane {
          let mut pane = pane::Pane::new(self.pane_tx.clone(), self.open_attach.clone());
          pane.set_host_facts(self.host_facts.clone());
-@@ -345,10 +345,10 @@ impl App {
+@@ -358,10 +358,10 @@ impl App {
          pane
      }
  
@@ -313,7 +313,7 @@ index 2bbb2a4..18dc079 100644
          .filter(|chunk| chunk.starts_with("a=p,"))
          .map(|chunk| param(chunk, "c=").unwrap_or(1) * param(chunk, "r=").unwrap_or(1))
 diff --git a/crates/hc-tui/src/app/mod_tests/reload.rs b/crates/hc-tui/src/app/mod_tests/reload.rs
-index 67e5955..4b6e84d 100644
+index f4564ac..7c23c34 100644
 --- a/crates/hc-tui/src/app/mod_tests/reload.rs
 +++ b/crates/hc-tui/src/app/mod_tests/reload.rs
 @@ -129,7 +129,7 @@ fn probe_positive(app: &mut App) {
@@ -349,8 +349,17 @@ index 67e5955..4b6e84d 100644
  }
  
  #[tokio::test]
+@@ -419,7 +419,7 @@ async fn reload_propagates_advanced_scrollback_budgets_without_rebuilding_live_v
+     let mut vt = hc_vt::Vt::new(40, 10, 1024);
+     vt.feed(b"live-vt-preserved");
+     app.pane.install_vt(vt);
+-    app.observers.insert("o1".into(), app.new_tiled_pane());
++    app.observers.insert("o1".into(), app.new_image_pane());
+     app.size_leases.insert("l1".into(), app.new_pane());
+ 
+     let _root = config(
 diff --git a/crates/hc-tui/src/app/mod_tests/ssh_docker_drift_policy.rs b/crates/hc-tui/src/app/mod_tests/ssh_docker_drift_policy.rs
-index a4d2138..f9510ff 100644
+index 65a6b91..f702e7c 100644
 --- a/crates/hc-tui/src/app/mod_tests/ssh_docker_drift_policy.rs
 +++ b/crates/hc-tui/src/app/mod_tests/ssh_docker_drift_policy.rs
 @@ -257,7 +257,7 @@ async fn post_drift_preserves_multipane_scrollback_and_clean_detach() {
@@ -363,7 +372,7 @@ index a4d2138..f9510ff 100644
          terminal: "t2".into(),
          role: Role::Observe,
 diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
-index 8962ed8..2fafde5 100644
+index 912a772..d7b6df1 100644
 --- a/crates/hc-tui/src/app/multipane.rs
 +++ b/crates/hc-tui/src/app/multipane.rs
 @@ -172,7 +172,7 @@ impl App {
@@ -387,19 +396,19 @@ index c2c101b..c9e3116 100644
 +#[path = "float_graphics_tests.rs"]
 +mod float_graphics;
 diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
-index f2cf847..4241f06 100644
+index d5c965d..5639c27 100644
 --- a/crates/hc-tui/src/app/popup.rs
 +++ b/crates/hc-tui/src/app/popup.rs
-@@ -284,7 +284,7 @@ impl App {
-             }
-             return;
-         }
+@@ -318,7 +318,7 @@ impl App {
+             .machine_login
+             .as_ref()
+             .is_some_and(|login| login.action_id == Some(id));
 -        let mut pane = self.new_pane();
 +        let mut pane = self.new_image_pane();
-         let area = self.popup_geometry_area(false);
-         if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
-             popup_fit(&mut pane, geometry);
-@@ -862,9 +862,9 @@ impl App {
+         let area = if is_machine_login {
+             self.float_area()
+         } else {
+@@ -906,9 +906,9 @@ impl App {
                  dim_backdrop(buf, &self.shell.palette, None);
              }
          }
@@ -412,7 +421,7 @@ index f2cf847..4241f06 100644
              occlusion,
              geometry.outer,
              geometry_area,
-@@ -929,6 +929,7 @@ impl App {
+@@ -973,6 +973,7 @@ impl App {
          }
          let popup_terminal = popup.terminal.clone();
          let scroll = popup.pane.vt_ref().and_then(vt_scroll_metrics);
@@ -420,7 +429,7 @@ index f2cf847..4241f06 100644
          self.hit_map.popup = Some(crate::chrome::render::PaneHit {
              rect: geometry.outer,
              inner_rect: if persistent { surface } else { inner },
-@@ -947,7 +948,7 @@ impl App {
+@@ -991,7 +992,7 @@ impl App {
                  &self.host_facts.theme,
              );
          } else {
@@ -429,7 +438,7 @@ index f2cf847..4241f06 100644
          }
          self.draw_worker_titlebar(buf, geometry.frame);
          if self.worker_popup_terminal().is_none()
-@@ -979,6 +980,38 @@ impl App {
+@@ -1023,6 +1024,38 @@ impl App {
          };
      }
  
@@ -497,10 +506,10 @@ index fff19a2..2f45775 100644
              for x in 0..inner.width {
                  if clipped.contains(y, x, None) {
 diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
-index 4aed86f..b16f0f6 100644
+index 4e4acd1..75b71ff 100644
 --- a/crates/hc-tui/src/app/reload.rs
 +++ b/crates/hc-tui/src/app/reload.rs
-@@ -134,16 +134,20 @@ impl App {
+@@ -158,17 +158,21 @@ impl App {
      }
  
      /// Hands the effective image gate — `terminal.kitty_graphics` AND a
@@ -525,12 +534,13 @@ index 4aed86f..b16f0f6 100644
 +            popup.pane.set_kitty_graphics(enabled);
 +        }
      }
- }
+ 
+     /// Propagates reloaded `[advanced]` scrollback budgets to existing panes
 diff --git a/crates/hc-tui/src/app/routing.rs b/crates/hc-tui/src/app/routing.rs
-index f7cf498..eda32e8 100644
+index e03b72a..a3dd5fe 100644
 --- a/crates/hc-tui/src/app/routing.rs
 +++ b/crates/hc-tui/src/app/routing.rs
-@@ -94,7 +94,7 @@ impl App {
+@@ -97,7 +97,7 @@ impl App {
                      || self.observer_mru.contains(&old_target))
                  && let Some(retained) = self.pane.take_retained()
              {
@@ -540,7 +550,7 @@ index f7cf498..eda32e8 100644
                      Some(Spec {
                          terminal: old_target.clone(),
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index 8268670..4aaacf7 100644
+index f7cb645..58f429d 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
 @@ -252,7 +252,7 @@ async fn per_client_focus_bootstraps_once_passively_then_ignores_remote_focus()
@@ -553,7 +563,7 @@ index 8268670..4aaacf7 100644
          terminal: "t2".into(),
          role: Role::Observe,
 diff --git a/crates/hc-tui/src/app/worker_popup.rs b/crates/hc-tui/src/app/worker_popup.rs
-index 6891602..30c9a51 100644
+index 5a0d5c3..568de84 100644
 --- a/crates/hc-tui/src/app/worker_popup.rs
 +++ b/crates/hc-tui/src/app/worker_popup.rs
 @@ -149,7 +149,7 @@ impl App {
@@ -654,10 +664,10 @@ index 09ea4e3..e0068a1 100644
 +  without shared-file transport. See [runtime](runtime.md#inline-images-kitty-graphics).
  - Windows.
 diff --git a/docs/runtime.md b/docs/runtime.md
-index e94aac8..9d3141c 100644
+index cd9dad7..fd51af1 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -214,8 +214,8 @@ How it works:
+@@ -220,8 +220,8 @@ How it works:
    placements: hc-tui reads the image id, row and column from the visible cells and places the matching part of the
    picture. They sit behind text and ordinary images (`z=-1`), as in Ghostty and kitty. The host terminal needs no
    placeholder support, and the placeholder glyphs are never sent to it.
@@ -668,7 +678,7 @@ index e94aac8..9d3141c 100644
    when it shrinks payloads of 16 KiB or more), a placement when it moves or changes, and a placement delete when it
    scrolls out. Up to 16 off-screen images (64 MiB of decoded pixels) stay cached on the host so scrolling an image out
    and back reuses its upload without retransmitting pixels; identical re-uploads are deduplicated by a 256-bit pixel
-@@ -238,8 +238,11 @@ How it works:
+@@ -244,8 +244,11 @@ How it works:
  - `reload-config` applies the setting to the panes in the layout at once, including their existing VTs. Turning it off
    frees their images; turning it on affects pictures drawn from then on. An invalid `[terminal]` or `[experimental]`
    section keeps the running value.
@@ -682,7 +692,7 @@ index e94aac8..9d3141c 100644
  - A warm attach (switching back to a split whose VT stayed live) and the repaint an observer gets after a resize keep
    the images the program still shows, shown or only uploaded: hc-tui rewrites the core's screen replay so it erases
    without deleting them. A VT already on the alternate screen does not enter it again, which keeps mode 1049 set.
-@@ -257,17 +260,15 @@ How it works:
+@@ -263,17 +266,15 @@ How it works:
    every piece is placed separately with a matching source crop. When cropping one frame would add more than 32 extra
    pieces, every image the overlays touch is hidden whole for that frame instead, so the host encoder stays cheap;
    an image no overlay touches is never affected. Cropping and restoring reuse the upload — pixels are never
@@ -703,7 +713,7 @@ index e94aac8..9d3141c 100644
  - **Unicode placeholders snap to cells.** Each edge of an image fitted into its placeholder grid moves to the nearest
    cell edge, so the picture can stretch by up to half a cell per edge. An image too thin to reach two cell edges gets
    one whole cell. A source crop on the virtual placement is ignored.
-@@ -284,7 +285,7 @@ Limits of this first version:
+@@ -290,7 +291,7 @@ Limits of this first version:
    is used only for images a program has sent. All hidden panes (other tabs, panes a zoomed one covers) together keep at
    most 1 GiB: past it, the pane hidden longest loses all its images, then the next, until the rest fits. Its text stays,
    and it stores images again as soon as the program draws. hc-tui checks this when a pane is hidden and when a hidden

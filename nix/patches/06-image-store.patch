@@ -9,10 +9,10 @@ Past it, the pane hidden longest loses its images and keeps its text.
 Panes on screen are never touched by that limit.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index fbcace1..6e5dabe 100644
+index 4682398..924dba6 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -20,6 +20,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -115,6 +115,7 @@ All notable changes to hc-tui are documented here. The format follows
  ### Fixed
  
  - A plain-text URL now ends where Chinese, Japanese or Korean text or punctuation follows it, so `Ctrl+Click` on `https://example.com/x。后面` opens `https://example.com/x`. Plain-text file paths also end at curly quotes, CJK brackets, dashes and ellipses, and may still contain CJK letters.
@@ -67,10 +67,10 @@ index 0000000..b9d9485
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index 0df47be..4002a6f 100644
+index 8e9792c..8817747 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -157,6 +157,7 @@ impl App {
+@@ -158,6 +158,7 @@ impl App {
              observers: Default::default(),
              size_leases: Default::default(),
              observer_mru: Default::default(),
@@ -79,7 +79,7 @@ index 0df47be..4002a6f 100644
              sizing: sizing::SizingState::new(),
              focus_request_core_id: None,
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 7a778d5..5757ea3 100644
+index 4599616..ac779fd 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -50,6 +50,7 @@ mod global_menu;
@@ -90,7 +90,7 @@ index 7a778d5..5757ea3 100644
  mod image_paste;
  mod init;
  pub(crate) mod input;
-@@ -248,6 +249,8 @@ pub struct App {
+@@ -251,6 +252,8 @@ pub struct App {
      observers: std::collections::BTreeMap<String, pane::Pane>,
      size_leases: std::collections::BTreeMap<String, pane::Pane>,
      observer_mru: std::collections::VecDeque<String>,
@@ -253,13 +253,13 @@ index 0000000..b6e3db8
 +    assert!(holds_image(&app, "t2"));
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index b292e2b..3fae78e 100644
+index 23aeac8..dad52d7 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
-@@ -30,6 +30,7 @@ mod focus_request;
- mod focus_request_gates;
+@@ -31,6 +31,7 @@ mod focus_request_gates;
  mod focus_request_reconnect;
  mod global_menu;
+ mod held_key_switch;
 +mod hidden_images;
  mod host_alerts;
  mod host_images;
@@ -321,7 +321,7 @@ index 22da68f..5e6e84e 100644
      let (mut core1, _) = serve_observer(&mut requests, "t1", 7).await;
      core1
 diff --git a/crates/hc-tui/src/app/multipane.rs b/crates/hc-tui/src/app/multipane.rs
-index 00c6b7d..8962ed8 100644
+index 7776754..912a772 100644
 --- a/crates/hc-tui/src/app/multipane.rs
 +++ b/crates/hc-tui/src/app/multipane.rs
 @@ -186,8 +186,12 @@ impl App {
@@ -699,7 +699,7 @@ index 1dfa5ce..e28671e 100644
  
      /// Pushes the cell pitch into the terminal's pixel geometry. A new
 diff --git a/crates/hc-vt/tests/graphics.rs b/crates/hc-vt/tests/graphics.rs
-index 07c43ad..b1f1fdf 100644
+index e338d66..6b8be50 100644
 --- a/crates/hc-vt/tests/graphics.rs
 +++ b/crates/hc-vt/tests/graphics.rs
 @@ -51,6 +51,66 @@ fn png_upload_is_decoded_to_the_same_rgba_pixels() {
@@ -810,10 +810,10 @@ index 07c43ad..b1f1fdf 100644
  fn rgb_upload_keeps_its_three_byte_pixels() {
      let mut vt = graphics_vt();
 diff --git a/docs/runtime.md b/docs/runtime.md
-index 6bfeefd..e94aac8 100644
+index d7342cf..cd9dad7 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -278,10 +278,25 @@ Limits of this first version:
+@@ -284,10 +284,25 @@ Limits of this first version:
  - **No history for a late viewer.** The core keeps no pixels, so a client that attaches later does not see images
    drawn earlier, and each client shows only what it was attached for. With several viewers every one answers and
    draws on its own.
@@ -843,7 +843,7 @@ index 6bfeefd..e94aac8 100644
  - **Sizes.** hc-tui always sends a placement with a size in whole cells (`c`, `r`), so an image smaller than one cell
    grows to a cell. A placement cropped at the top is cut by whole cell rows, which ignores a pixel height that is not
    a multiple of the cell height and the placement's `Y` offset. herdr 0.9.5 does the same.
-@@ -291,7 +306,7 @@ Limits of this first version:
+@@ -297,7 +312,7 @@ Limits of this first version:
  - **Equal `z`.** libghostty yields placements in hash order of their image ids. hc-tui gives host ids in that order,
    so two overlapping placements with the same `z` can stack differently from the program's own image ids.
  - **In-flight upload size.** libghostty-vt exposes no limit for the chunks of one upload while they accumulate, nor for

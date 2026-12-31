@@ -9,12 +9,12 @@ Plain-text file paths may contain CJK letters, so there only quotes,
 brackets, stops, dashes and ellipses end the path.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 3779df3..86664ee 100644
+index 97df970..acfe31e 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
- 
- ## Unreleased
+@@ -101,6 +101,10 @@ All notable changes to hc-tui are documented here. The format follows
+ - Pictures no longer disappear when you leave a pane after typing in it. When a press was still waiting for its release, the whole screen stayed with the old connection and the pane was rebuilt from the core, which keeps no pictures. Text committed by an input method never gets a release, so typing Chinese, Japanese or Korean once was enough. A picture still being sent at the moment you leave such a pane is lost as before (#189).
+ - Text from an input method, such as Chinese, Japanese or Korean, no longer counts as a key held down. Each time you left a pane after typing some, its old connection stayed open and answered the program's queries a second time (#190).
  
 +### Fixed
 +
@@ -24,10 +24,10 @@ index 3779df3..86664ee 100644
  
  ### Added
 diff --git a/crates/hc-tui/src/file_links.rs b/crates/hc-tui/src/file_links.rs
-index 27ae28d..5693bee 100644
+index 9b94c17..51edf01 100644
 --- a/crates/hc-tui/src/file_links.rs
 +++ b/crates/hc-tui/src/file_links.rs
-@@ -324,34 +324,24 @@ fn parse_positive_u32(s: &str) -> Option<u32> {
+@@ -341,34 +341,24 @@ fn parse_positive_u32(s: &str) -> Option<u32> {
      s.parse::<u32>().ok().filter(|&n| n >= 1)
  }
  
@@ -76,10 +76,10 @@ index 27ae28d..5693bee 100644
  }
  
 diff --git a/crates/hc-tui/src/file_links_tests.rs b/crates/hc-tui/src/file_links_tests.rs
-index 973c6d5..245678d 100644
+index fce446e..6b20fca 100644
 --- a/crates/hc-tui/src/file_links_tests.rs
 +++ b/crates/hc-tui/src/file_links_tests.rs
-@@ -153,6 +153,40 @@ fn plain_text_file_paths_extract_ranges_columns_and_ignore_non_paths() {
+@@ -166,6 +166,40 @@ fn plain_text_file_paths_extract_ranges_columns_and_ignore_non_paths() {
      }
  }
  
@@ -219,10 +219,10 @@ index c4963c4..9dff80a 100644
      fn screen_hyperlinks_diff_detects_added_removed_and_changed_uris() {
          let rect = Rect::new(2, 1, 10, 2);
 diff --git a/docs/keys.md b/docs/keys.md
-index ae3d2e5..e59219e 100644
+index ce12636..ff69245 100644
 --- a/docs/keys.md
 +++ b/docs/keys.md
-@@ -162,11 +162,15 @@ area.
+@@ -183,11 +183,15 @@ area.
  cursor (checking OSC 8 links first and falling back to plain text across soft-wrapped lines):
  
  - **`http://` and `https://` URLs** open directly on the client host via `xdg-open` (Linux) or

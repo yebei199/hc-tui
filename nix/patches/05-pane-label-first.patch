@@ -6,10 +6,10 @@ label now comes first everywhere. This differs from herdr 0.9.5 on purpose;
 panes without a label are unchanged.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index f773869..fbcace1 100644
+index 8060635..4682398 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -13,6 +13,10 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -108,6 +108,10 @@ All notable changes to hc-tui are documented here. The format follows
  - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
  - `[experimental] reveal_hidden_cursor_for_cjk_ime`, `cjk_ime_agents` and `cjk_ime_cursor_shape` work as in herdr 0.9.5: the host cursor stays at the focused agent's cursor position even while the agent hides it, so the candidate window of a Chinese, Japanese or Korean input method opens there. Off by default.
  
@@ -136,7 +136,7 @@ index 65bdd7d..be4971a 100644
              agent_label,
              terminal_title: naming.pane_and_titles.or(agent.terminal_title.as_deref()),
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index 6f6c875..64bdf3f 100644
+index bd385c9..0e5c9cf 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
 @@ -51,6 +51,7 @@ pub(crate) mod navigator;
@@ -341,12 +341,12 @@ index 65e8916..41d1ec0 100644
    an owned restart (the epoch changes, existing markers baseline into the new
    epoch). Herdr's `server live-handoff` replaces the server but resets
 diff --git a/docs/sidebar.md b/docs/sidebar.md
-index 8b24c82..2adf0fc 100644
+index f71ea23..210a7d7 100644
 --- a/docs/sidebar.md
 +++ b/docs/sidebar.md
-@@ -245,6 +245,14 @@ These feed separate reference fields. The ported renderer decides title
- precedence; available titles must not be replaced by invented terminal-id
- labels.
+@@ -273,6 +273,14 @@ other agents in that tab. Tabs without a known status have no icon. This
+ hc-tui-only setting defaults to `false` to preserve Herdr's tab layout
+ and does not change mobile layouts.
  
 +Where one of them has to name a pane, the manual label wins, then the reported
 +title. That holds for the sidebar's `pane` token, the pane border, the agent
@@ -359,7 +359,7 @@ index 8b24c82..2adf0fc 100644
  ## Workspace branch without repository facts
  
  A core that advertises `repository_facts` (the fork) supplies each workspace's
-@@ -490,7 +498,7 @@ Helper folding and pinned agents are built-in sidebar behavior, while idle foldi
+@@ -518,7 +526,7 @@ Helper folding and pinned agents are built-in sidebar behavior, while idle foldi
  - **Worker helper folding** (active when `agent_panel_sort = "spaces"` and no view filter is set): parents with nested descendants start folded. Non-`Blocked` descendants collapse into a clickable `▸ +N helper` / `▸ +N helpers` summary row, while `Blocked` descendants peek through with coherent tree connectors. When all helpers are `Blocked`, the summary row is omitted and a right-aligned `▸` chevron appears on the parent's first row; expanded parents keep a `▾` chevron. Clicking the summary row or chevron toggles expansion without activating the parent row, clicking elsewhere on the parent row activates it normally, and per-endpoint overrides persist in chrome preferences (`expanded_agent_helpers` and `remote_expanded_agent_helpers`). Newly spawned non-`Blocked` helpers stay folded under an already folded parent.
  - **`fold_idle_agents`** (default `false`; active when no view filter is set, in both `spaces` and `priority` modes): partitions `Idle` agents into a trailing `▸ idle N` / `▾ idle N` group, omitted when `N == 0`. In `spaces` sort, partitioning happens at the depth-0 subtree boundary so an idle parent with a non-`Idle` descendant stays in the active list; space headers with no remaining active entries are suppressed. Manual toggles persist in `agent_idle_group_expanded`.
  - **Pinned agents** (active when no view filter is set in single- and multi-endpoint expanded panels): moves pinned agents to a collapsible `▾ pinned N` / `▸ pinned N` group at the top of the agents panel (omitted when `N == 0` or only stale IDs exist, defaulting expanded unless manually toggled in `agent_pinned_group_expanded`). Pinning takes precedence over `fold_idle_agents` so pinned all-`Idle` subtrees stay in `pinned`. In `spaces` sort, pinning or unpinning a nested child resolves to its enclosing depth-0 subtree root and moves the full subtree together while preserving helper folding peek-through and coherent connectors; in `priority` sort, rows pin individually. Per-endpoint pins persist in `pinned_agents` and `remote_pinned_agents`. Toggle via header click, agent right-click (**Pin agent** / **Unpin agent**), footer `menu` (`pin agent` / `unpin agent` and `toggle pinned agents`), or `[keys]` actions `toggle_pin_agent` / `toggle_pinned_agents`.

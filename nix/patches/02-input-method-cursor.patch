@@ -7,12 +7,12 @@ somewhere else. `[experimental] reveal_hidden_cursor_for_cjk_ime`,
 keep the host cursor at the focused program's position. Off by default.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 86664ee..46f4b6c 100644
+index acfe31e..81c7d2c 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -6,6 +6,10 @@ All notable changes to hc-tui are documented here. The format follows
- 
- ## Unreleased
+@@ -101,6 +101,10 @@ All notable changes to hc-tui are documented here. The format follows
+ - Pictures no longer disappear when you leave a pane after typing in it. When a press was still waiting for its release, the whole screen stayed with the old connection and the pane was rebuilt from the core, which keeps no pictures. Text committed by an input method never gets a release, so typing Chinese, Japanese or Korean once was enough. A picture still being sent at the moment you leave such a pane is lost as before (#189).
+ - Text from an input method, such as Chinese, Japanese or Korean, no longer counts as a key held down. Each time you left a pane after typing some, its old connection stayed open and answered the program's queries a second time (#190).
  
 +### Added
 +
@@ -88,10 +88,10 @@ index 0000000..660a8b4
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/draw.rs b/crates/hc-tui/src/app/draw.rs
-index a1c405a..a0772f4 100644
+index 11fd65a..e108030 100644
 --- a/crates/hc-tui/src/app/draw.rs
 +++ b/crates/hc-tui/src/app/draw.rs
-@@ -359,7 +359,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
+@@ -352,7 +352,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
              }
          }
          if info.is_focused {
@@ -102,7 +102,7 @@ index a1c405a..a0772f4 100644
          if !info.id.is_empty() {
              app.hit_map.panes.push(hit);
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 7de8f0f..7bf68dd 100644
+index b48278f..5f35dad 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -13,6 +13,7 @@ mod agent_presentation;
@@ -267,7 +267,7 @@ index cae8c79..43b3475 100644
      }
  }
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 68ea7e4..4a4876a 100644
+index 0d19a71..ddaec57 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -8,6 +8,7 @@ mod branch_probe_support;
@@ -279,12 +279,12 @@ index 68ea7e4..4a4876a 100644
  mod default_workspace;
  mod docker_endpoint;
 diff --git a/crates/hc-tui/src/app/reload.rs b/crates/hc-tui/src/app/reload.rs
-index cd6954a..4aed86f 100644
+index d435045..4e4acd1 100644
 --- a/crates/hc-tui/src/app/reload.rs
 +++ b/crates/hc-tui/src/app/reload.rs
-@@ -51,6 +51,9 @@ impl App {
-         } else {
-             loaded.config.experimental.register_herdr_app_terminals
+@@ -67,6 +67,9 @@ impl App {
+                 loaded.config.advanced.scrollback_limit_bytes,
+             )
          };
 +        next.cjk_ime = previous
 +            .cjk_ime
@@ -293,10 +293,10 @@ index cd6954a..4aed86f 100644
          next.sidebar_start_collapsed = previous.sidebar_start_collapsed;
          next.select_reporting_panes = previous.select_reporting_panes;
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index f981672..de29621 100644
+index 1a4b5b0..5ccb939 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
-@@ -175,6 +175,9 @@ pub struct ClientShellConfig {
+@@ -177,6 +177,9 @@ pub struct ClientShellConfig {
      /// `[experimental] register_herdr_app_terminals` — opt-in registration of
      /// newly created workspaces and single-terminal tabs in `herdr-app`.
      pub register_herdr_app_terminals: bool,
@@ -306,7 +306,7 @@ index f981672..de29621 100644
      pub right_click_passthrough_modifiers: Option<hc_vt::Mods>,
      pub prompt_new_tab_name: bool,
      pub prompt_new_workspace_name: bool,
-@@ -297,6 +300,7 @@ impl ClientShellConfig {
+@@ -301,6 +304,7 @@ impl ClientShellConfig {
              prompt_new_workspace_name: ui.prompt_new_workspace_name,
              confirm_close: ui.confirm_close,
              register_herdr_app_terminals: config.experimental.register_herdr_app_terminals,
@@ -464,10 +464,10 @@ index 0000000..0fbf802
 +    }
 +}
 diff --git a/crates/hc-tui/src/config/io.rs b/crates/hc-tui/src/config/io.rs
-index b0f324e..d4d633a 100644
+index 8e1905f..621e7dc 100644
 --- a/crates/hc-tui/src/config/io.rs
 +++ b/crates/hc-tui/src/config/io.rs
-@@ -32,6 +32,10 @@ mod lock_key_tests;
+@@ -36,6 +36,10 @@ mod lock_key_tests;
  #[path = "terminal_tests.rs"]
  mod terminal_tests;
  
@@ -493,10 +493,10 @@ index 5b390e7..2bb47f0 100644
  pub use window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken};
  
 diff --git a/crates/hc-tui/src/config/ui_options.rs b/crates/hc-tui/src/config/ui_options.rs
-index dae0f01..2c96914 100644
+index d309c88..074ad05 100644
 --- a/crates/hc-tui/src/config/ui_options.rs
 +++ b/crates/hc-tui/src/config/ui_options.rs
-@@ -221,4 +221,12 @@ pub struct ExperimentalConfig {
+@@ -226,4 +226,12 @@ pub struct ExperimentalConfig {
      pub pane_history: Option<bool>,
      /// Opt-in: register newly created spaces and single-terminal tabs in `herdr-app`.
      pub register_herdr_app_terminals: bool,
@@ -510,10 +510,10 @@ index dae0f01..2c96914 100644
 +    pub cjk_ime_cursor_shape: ImeCursorShape,
  }
 diff --git a/docs/keys.md b/docs/keys.md
-index e59219e..c1e48e9 100644
+index ff69245..b0cc0b7 100644
 --- a/docs/keys.md
 +++ b/docs/keys.md
-@@ -430,6 +430,25 @@ Both persistent floats and one-shot popups draw a unified modal frame: the backg
+@@ -470,6 +470,25 @@ Both persistent floats and one-shot popups draw a unified modal frame: the backg
   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
  ```
  

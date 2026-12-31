@@ -16,10 +16,10 @@ The code that builds layout actions moves from the app to `placement`, so
 the client and the commands share it.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 2f27287..f4da2c2 100644
+index 249af7e..97258a9 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -8,6 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -103,6 +103,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Added
  
@@ -27,7 +27,7 @@ index 2f27287..f4da2c2 100644
  - hc-tui only: `[ui.sidebar.agents] wrap_rows = true` (default `false`) continues an agent row that does not fit the sidebar on a second line under its first text token, then `…`, instead of cutting it at one line. Clicks, scrolling, tree connectors and the focused background follow the taller row; `compact_sidebar` keeps one line per agent.
  - `[ui.toast] delivery = "system"` now shows real desktop notifications, with the commands and arguments herdr 0.9.5 uses (`notify-send` on Linux, `terminal-notifier` or AppleScript on macOS). Without a desktop session, or when the command is missing or fails, the notification goes to the terminal as before.
  - `[ui.sound]` `path`, `done_path` and `request_path` now play through the audio players herdr 0.9.5 uses, on the machine hc-tui runs on. Unusable files are reported as config diagnostics at startup. hc-tui ships no sounds of its own: with no file configured, or when no player can play it, the terminal bell rings as before.
-@@ -20,6 +21,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -115,6 +116,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Fixed
  
@@ -36,7 +36,7 @@ index 2f27287..f4da2c2 100644
  - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
  - A floating pane, popup or peek stays open when the first tab or split made in a folder workspace gives its tab a new identity. It used to be closed, and its program ended.
 diff --git a/crates/hc-tui/src/app/branch_probe.rs b/crates/hc-tui/src/app/branch_probe.rs
-index 739a1b0..e1b21b7 100644
+index a57b905..17c8de9 100644
 --- a/crates/hc-tui/src/app/branch_probe.rs
 +++ b/crates/hc-tui/src/app/branch_probe.rs
 @@ -14,7 +14,7 @@
@@ -48,7 +48,7 @@ index 739a1b0..e1b21b7 100644
  use crate::workspace_branch::{self, Answer, Check};
  use hc_proto::watch::{Link, OpenRpc};
  use std::collections::{BTreeSet, HashMap};
-@@ -236,65 +236,20 @@ impl App {
+@@ -249,65 +249,20 @@ impl App {
              return false;
          }
          let mut changed = false;
@@ -122,7 +122,7 @@ index 739a1b0..e1b21b7 100644
          }
          if changed {
              self.presentation.refresh_active(&mut self.projection);
-@@ -303,6 +258,67 @@ impl App {
+@@ -316,6 +271,67 @@ impl App {
      }
  }
  
@@ -246,33 +246,37 @@ index d51e3dd..7f09a99 100644
          Err(CallError::Rpc(error)) if REFUSALS.iter().any(|kind| error.is_kind(kind)) => {
              Ran::Refused
 diff --git a/crates/hc-tui/src/app/closing.rs b/crates/hc-tui/src/app/closing.rs
-index 2ebbac6..b242e5f 100644
+index 48e307c..9b896ab 100644
 --- a/crates/hc-tui/src/app/closing.rs
 +++ b/crates/hc-tui/src/app/closing.rs
-@@ -3,117 +3,17 @@ use super::dialogs::{Body, Target};
+@@ -3,11 +3,9 @@ use super::dialogs::{Body, Target};
  use super::*;
  use crate::{chrome::dialogs::Confirm, operations::Action};
  impl App {
 -    /// Build the shared `Action::Close`: identity + incarnation fences, a
 -    /// foreign-membership check per pane, and a deterministic fallback focus.
+-    /// `endpoint_id` scopes lookup to a single endpoint snapshot so identical
+-    /// workspace ids on different machines never collide.
 -    /// `tab` scopes to one tab of the workspace; `None` is the whole space.
 +    /// The shared [`LayoutRead::close_action`] on this client's view.
 +    ///
 +    /// [`LayoutRead::close_action`]: crate::placement::LayoutRead::close_action
      pub(super) fn close_action(
          &self,
-         workspace_id: &str,
+         endpoint_id: &ClientEndpointId,
+@@ -15,113 +13,13 @@ impl App {
          tab: Option<&str>,
          ids: Vec<String>,
      ) -> Option<Action> {
 -        if ids.is_empty() {
 -            return None;
 -        }
--        let snapshot = &self.projection.snapshot;
--        let machine = ids
--            .first()
--            .and_then(|id| id.split_once('/').map(|(m, _)| m.to_owned()));
--        let terminals = ids
+-        let snapshot = self.endpoint_snapshot(endpoint_id)?;
+-        let machine = match endpoint_id {
+-            ClientEndpointId::Local => None,
+-            ClientEndpointId::Remote(name) => Some(name.clone()),
+-        };
+-        let terminals: Vec<(String, u64)> = ids
 -            .iter()
 -            .filter_map(|id| {
 -                self.view
@@ -281,11 +285,11 @@ index 2ebbac6..b242e5f 100644
 -                    .map(|t| (id.clone(), t.created_ms))
 -            })
 -            .collect();
--        let active_machine = match &self.projection.active_endpoint_id {
--            crate::chrome::snapshot::ClientEndpointId::Local => None,
--            crate::chrome::snapshot::ClientEndpointId::Remote(name) => Some(name.clone()),
--        };
--        let fallback = if machine == active_machine {
+-        if terminals.is_empty() {
+-            return None;
+-        }
+-        let is_active_endpoint = *endpoint_id == self.projection.active_endpoint_id;
+-        let fallback = if is_active_endpoint {
 -            self.projection
 -                .layouts
 -                .iter()
@@ -335,10 +339,14 @@ index 2ebbac6..b242e5f 100644
 -            remaining
 -                .get(at.saturating_sub(1).min(remaining.len().saturating_sub(1)))
 -                .and_then(|t| {
--                    self.projection
--                        .layouts
--                        .get(&t.tab_id)
--                        .and_then(|layout| layout.focused.clone())
+-                    is_active_endpoint
+-                        .then(|| {
+-                            self.projection
+-                                .layouts
+-                                .get(&t.tab_id)
+-                                .and_then(|layout| layout.focused.clone())
+-                        })
+-                        .flatten()
 -                        .or_else(|| {
 -                            snapshot
 -                                .panes
@@ -367,13 +375,18 @@ index 2ebbac6..b242e5f 100644
 -            fallback,
 -            next,
 -        })
-+        self.layout_read()
-+            .close_action(self.previous_pane.as_deref(), workspace_id, tab, ids)
++        self.layout_read().close_action(
++            endpoint_id,
++            self.previous_pane.as_deref(),
++            workspace_id,
++            tab,
++            ids,
++        )
      }
  
-     fn close_confirm(&mut self, action: Action, workspace_id: &str) {
+     fn close_confirm(
 diff --git a/crates/hc-tui/src/app/creation.rs b/crates/hc-tui/src/app/creation.rs
-index f532878..bc3d883 100644
+index e35cb7d..d24b647 100644
 --- a/crates/hc-tui/src/app/creation.rs
 +++ b/crates/hc-tui/src/app/creation.rs
 @@ -1,30 +1,11 @@
@@ -411,7 +424,7 @@ index f532878..bc3d883 100644
  /// The environment variables a custom command gets about the terminal that
  /// was focused when its key was pressed (hc-tui's own; herdr defines no
  /// source-pane variables). Ids are valid on the machine the command runs
-@@ -101,189 +82,32 @@ impl App {
+@@ -101,194 +82,33 @@ impl App {
          self.creation_in(None, vertical, zoomed)
      }
  
@@ -428,6 +441,7 @@ index f532878..bc3d883 100644
 +            view: &self.view,
 +            projection: &self.projection,
 +            focused: self.focused.as_deref(),
++            popup_orphans: self.shell.open_no_parent_workers_as_popup,
 +        }
 +    }
 +
@@ -465,7 +479,12 @@ index f532878..bc3d883 100644
 -            })
 -            .map(|d| d.value.clone())
 -            .unwrap_or_default();
--        let spaces = crate::structure::read(&terms, &app, machine);
+-        let spaces = crate::structure::read_with(
+-            &terms,
+-            &app,
+-            machine,
+-            self.shell.open_no_parent_workers_as_popup,
+-        );
 -        let snapshot = &self.projection.snapshot;
 -        let wanted = match target {
 -            Some((workspace, _)) => Some(workspace),
@@ -620,7 +639,7 @@ index f532878..bc3d883 100644
      }
      /// A brand-new workspace: one terminal, one tab, fresh stable space and
      /// tab identities, and an adoption entry recording its label — the
-@@ -376,62 +200,16 @@ impl App {
+@@ -381,62 +201,16 @@ impl App {
          self.fresh_workspace_creation(machine, Some(cwd.to_owned()), String::new())
      }
  
@@ -687,7 +706,7 @@ index f532878..bc3d883 100644
          Ok(creation)
      }
      pub(super) fn split_pane(&mut self, vertical: bool) {
-@@ -441,18 +219,3 @@ impl App {
+@@ -446,18 +220,3 @@ impl App {
          }
      }
  }
@@ -707,13 +726,13 @@ index f532878..bc3d883 100644
 -        .to_owned()
 -}
 diff --git a/crates/hc-tui/src/app/dialogs.rs b/crates/hc-tui/src/app/dialogs.rs
-index 7a67d8e..0151beb 100644
+index 48a3a10..d4e9dfd 100644
 --- a/crates/hc-tui/src/app/dialogs.rs
 +++ b/crates/hc-tui/src/app/dialogs.rs
-@@ -157,22 +157,7 @@ impl App {
+@@ -160,22 +160,7 @@ impl App {
              return;
          };
-         let machine = self.workspace_machine(workspace_id);
+         let machine = self.workspace_machine_in(Some(endpoint_id), workspace_id);
 -        let raw_space = workspace_id
 -            .strip_prefix("space:")
 -            .and_then(|t| t.split_once(':'))
@@ -769,7 +788,7 @@ index 1bdb94c..de08782 100644
      /// labels without `herdr.seen`, since the terminal is not new.
      fn submit_keep(
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index e1c089c..3c48946 100644
+index fe2badc..4692f5c 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -10,8 +10,8 @@ mod agent_folds;
@@ -784,7 +803,7 @@ index e1c089c..3c48946 100644
  mod cjk_ime;
  mod closing;
 diff --git a/crates/hc-tui/src/app/routing.rs b/crates/hc-tui/src/app/routing.rs
-index 523ca31..b601065 100644
+index fb1f8d4..1af4042 100644
 --- a/crates/hc-tui/src/app/routing.rs
 +++ b/crates/hc-tui/src/app/routing.rs
 @@ -27,20 +27,8 @@ impl App {
@@ -811,10 +830,10 @@ index 523ca31..b601065 100644
          // Retargeting keeps held presses bound to their original wire:
          // the outgoing attach parks for lease drain instead of getting
 diff --git a/crates/hc-tui/src/app/shared.rs b/crates/hc-tui/src/app/shared.rs
-index e20ea27..f231ea8 100644
+index 0ea4712..2dfbc60 100644
 --- a/crates/hc-tui/src/app/shared.rs
 +++ b/crates/hc-tui/src/app/shared.rs
-@@ -242,30 +242,11 @@ impl App {
+@@ -528,30 +528,11 @@ impl App {
      /// Every terminal's incarnation (`created_ms`), for an edit to tell a
      /// replacement from the terminal a closed marker names.
      pub(super) fn incarnations(&self) -> std::collections::BTreeMap<String, u64> {
@@ -848,7 +867,7 @@ index e20ea27..f231ea8 100644
  
      pub(super) fn edit_layout(&mut self, change: Change) {
 diff --git a/crates/hc-tui/src/app/shared_focus.rs b/crates/hc-tui/src/app/shared_focus.rs
-index 84e6b58..f257327 100644
+index c9e0c72..7dd37b2 100644
 --- a/crates/hc-tui/src/app/shared_focus.rs
 +++ b/crates/hc-tui/src/app/shared_focus.rs
 @@ -104,8 +104,6 @@ impl App {
@@ -861,7 +880,7 @@ index 84e6b58..f257327 100644
              }
              self.layout_seen = Some(stamp);
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index 7185f1b..a08cb83 100644
+index 6599199..92cc1dd 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
 @@ -108,6 +108,29 @@ async fn serve_until(
@@ -871,7 +890,7 @@ index 7185f1b..a08cb83 100644
 +/// This client has just created `terminal`: it takes the focus and the size.
 +fn create_locally(app: &mut App, terminal: &str) {
 +    app.sizing.record_written(
-+        1,
++        crate::operations::ActionId(1),
 +        "id-host-a".into(),
 +        LocalLayoutEffect {
 +            focus: Some(terminal.into()),
@@ -899,7 +918,7 @@ index 7185f1b..a08cb83 100644
  
      // Local creation claims `t1` immediately and records ownership.
 -    app.sizing.record_written(
--        1,
+-        crate::operations::ActionId(1),
 -        "id-host-a".into(),
 -        LocalLayoutEffect {
 -            focus: Some("t1".into()),
@@ -922,7 +941,7 @@ index 7185f1b..a08cb83 100644
      let (mut t1_lease, t1_lease_params) = serve_until(&mut requests, &app, "t1", false).await;
      assert!(
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index 02cbc76..6d018ad 100644
+index 0f7c6b1..9c190f0 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
 @@ -5,7 +5,8 @@
@@ -1011,10 +1030,10 @@ index 02cbc76..6d018ad 100644
 -        self.local_focus_switch = false;
 -    }
 -
-     pub(super) fn record_submit(&mut self, seq: u64) {
-         self.submitted_epochs.insert(seq, self.local_focus_epoch);
+     pub(super) fn record_submit(&mut self, id: ActionId) {
+         self.submitted_epochs.insert(id, self.local_focus_epoch);
      }
-@@ -247,7 +227,6 @@ impl SizingState {
+@@ -253,7 +233,6 @@ impl SizingState {
                  if entry.requested != grid {
                      entry.previous = Some(entry.requested);
                      entry.requested = grid;
@@ -1022,7 +1041,7 @@ index 02cbc76..6d018ad 100644
                  } else if inv_grid == Some(grid) {
                      entry.previous = None;
                  }
-@@ -258,43 +237,33 @@ impl SizingState {
+@@ -264,43 +243,33 @@ impl SizingState {
                      OwnedSize {
                          requested: grid,
                          previous: inv_grid.filter(|&g| g != grid),
@@ -1075,7 +1094,7 @@ index 02cbc76..6d018ad 100644
              OpenIntent::LOCAL
          } else {
              OpenIntent::PASSIVE
-@@ -302,17 +271,10 @@ impl SizingState {
+@@ -308,17 +277,10 @@ impl SizingState {
      }
  
      /// Per-pane sizing and new-lease open intent for one visible tiled pane.
@@ -1093,7 +1112,7 @@ index 02cbc76..6d018ad 100644
          settling: bool,
          view: &View,
      ) -> (SizeIntent, OpenIntent) {
-@@ -320,24 +282,18 @@ impl SizingState {
+@@ -326,24 +288,18 @@ impl SizingState {
              return (SizeIntent::Passive, OpenIntent::PASSIVE);
          }
          let authorized = self.claim_next.remove(id);
@@ -1127,7 +1146,7 @@ index 02cbc76..6d018ad 100644
              (SizeIntent::Passive, OpenIntent::PASSIVE)
          }
      }
-@@ -355,10 +311,10 @@ impl SizingState {
+@@ -361,10 +317,10 @@ impl SizingState {
          if !settling && !self.awaits_creation() {
              self.local_geometry = false;
              self.local_layout_geometry = false;
@@ -1253,7 +1272,7 @@ index 5d613e1..90d11f5 100644
 +    assert!(!params.resumed, "a returning focus keeps the size");
 +}
 diff --git a/crates/hc-tui/src/app/tiled_geometry.rs b/crates/hc-tui/src/app/tiled_geometry.rs
-index 2628349..db59b7f 100644
+index fad805d..d10bf29 100644
 --- a/crates/hc-tui/src/app/tiled_geometry.rs
 +++ b/crates/hc-tui/src/app/tiled_geometry.rs
 @@ -63,20 +63,14 @@ impl App {
@@ -1282,10 +1301,10 @@ index 2628349..db59b7f 100644
                  self.pane.allocate(cols, rows, alloc_intent);
              }
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index 04a2c77..411d953 100644
+index 79321d7..9f214b0 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
-@@ -103,25 +103,6 @@ impl App {
+@@ -105,25 +105,6 @@ impl App {
          // layout write that names the real successor.
          let previous_tab = self.projection.snapshot.focused_tab_id.clone();
          let previous_workspace = self.projection.snapshot.focused_workspace_id.clone();
@@ -1311,7 +1330,7 @@ index 04a2c77..411d953 100644
          // If the focused terminal fell out of the projected panes,
          // prefer a sibling in the same tab, then the same workspace —
          // never a global first pane that could ack another space's work.
-@@ -150,23 +131,7 @@ impl App {
+@@ -152,23 +133,7 @@ impl App {
                  })
                  .or_else(|| panes.first())
                  .map(|p| p.pane_id.clone());
@@ -1336,7 +1355,15 @@ index 04a2c77..411d953 100644
          }
          // Probe bookkeeping precedes the reprojection so a fingerprint
          // the publish just invalidated cannot paint a stale Waiting.
-@@ -243,7 +208,6 @@ impl App {
+@@ -222,7 +187,6 @@ impl App {
+             .and_then(|row| snapshot.panes.iter().find(|pane| pane.tab_id == row.tab_id))
+             .map(|pane| pane.pane_id.clone());
+         if anchor.is_some() {
+-            self.sizing.mark_passive_focus();
+             self.focused = anchor;
+         }
+     }
+@@ -271,7 +235,6 @@ impl App {
              current = parent.to_owned();
          }
          if current != original {
@@ -1344,7 +1371,7 @@ index 04a2c77..411d953 100644
              self.focused = Some(current);
          }
      }
-@@ -279,31 +243,6 @@ impl App {
+@@ -307,31 +270,6 @@ impl App {
          }
      }
  
@@ -1377,7 +1404,7 @@ index 04a2c77..411d953 100644
      pub(super) fn mark_active_seen(&mut self) {
          if self.sync_core_drift() {
 diff --git a/crates/hc-tui/src/cli.rs b/crates/hc-tui/src/cli.rs
-index 72ac426..b9c20c5 100644
+index 2b6736a..b7741d4 100644
 --- a/crates/hc-tui/src/cli.rs
 +++ b/crates/hc-tui/src/cli.rs
 @@ -1,6 +1,7 @@
@@ -1389,8 +1416,8 @@ index 72ac426..b9c20c5 100644
 +//! anything connects.
  
  use std::ffi::OsString;
- use std::io::Write;
-@@ -26,6 +27,8 @@ pub enum Action {
+ use std::path::PathBuf;
+@@ -25,6 +26,8 @@ pub enum Action {
      Skill,
      /// Run the client.
      Run(Options),
@@ -1399,7 +1426,7 @@ index 72ac426..b9c20c5 100644
  }
  
  /// Parsed run options.
-@@ -67,6 +70,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Action, String> {
+@@ -66,6 +69,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Action, String> {
              other if other.starts_with("--remote=") => {
                  options.remote = Some(other["--remote=".len()..].into());
              }
@@ -1455,10 +1482,10 @@ index 77ed3f2..3530e96 100644
  /// `dead` treats as "something answers".
 diff --git a/crates/hc-tui/src/layout_cli.rs b/crates/hc-tui/src/layout_cli.rs
 new file mode 100644
-index 0000000..47188b5
+index 0000000..7f6f4f8
 --- /dev/null
 +++ b/crates/hc-tui/src/layout_cli.rs
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,207 @@
 +//! `hc-tui layout …`: headless commands over the shared layout, so other
 +//! programs open tabs, split panes, name and focus things without reading or
 +//! writing the layout document themselves. They need no terminal, run inside
@@ -1651,6 +1678,7 @@ index 0000000..47188b5
 +    let action = session
 +        .read(&projection, terminal)
 +        .close_action(
++            &projection.active_endpoint_id,
 +            None,
 +            &pane.workspace_id,
 +            Some(&pane.tab_id),
@@ -2670,14 +2698,14 @@ index 0000000..95290b5
 +}
 diff --git a/crates/hc-tui/src/layout_cli/session.rs b/crates/hc-tui/src/layout_cli/session.rs
 new file mode 100644
-index 0000000..ce2e88b
+index 0000000..895be2a
 --- /dev/null
 +++ b/crates/hc-tui/src/layout_cli/session.rs
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,192 @@
 +//! One command's connection and the state it read: the same terminals and
 +//! documents a running client watches, projected by the same code.
 +use super::failure::Failure;
-+use crate::operations::{Action, Outcome, Request, Store};
++use crate::operations::{Action, ActionId, Outcome, Request, Store};
 +use crate::placement::LayoutRead;
 +use crate::project::{Projection, machine_of, project};
 +use hc_proto::client::Client;
@@ -2770,6 +2798,8 @@ index 0000000..ce2e88b
 +            view: &self.view,
 +            projection,
 +            focused: Some(terminal),
++            // As `project`, which never hides orphans.
++            popup_orphans: false,
 +        }
 +    }
 +
@@ -2807,12 +2837,13 @@ index 0000000..ce2e88b
 +        let mut store = Store::new(Arc::clone(&self.open));
 +        store
 +            .submit(Request {
++                id: ActionId(1),
 +                core: self.client.core().id.clone(),
 +                action,
 +            })
 +            .map_err(Failure::failed)?;
 +        match tokio::time::timeout(ACT, store.results.recv()).await {
-+            Ok(Some(result)) => result.map_err(Failure::failed),
++            Ok(Some(done)) => done.result.map_err(Failure::failed),
 +            Ok(None) => Err(Failure::failed("The action worker stopped")),
 +            Err(_) => Err(Failure::timeout(
 +                "the core did not finish in time; the outcome is unknown and nothing was retried",
@@ -3552,10 +3583,10 @@ index 0000000..1b804c6
 +    assert!(printed["error"].get("terminal").is_none());
 +}
 diff --git a/crates/hc-tui/src/lib.rs b/crates/hc-tui/src/lib.rs
-index 9d9076c..f6d72ab 100644
+index e962983..64fd4ac 100644
 --- a/crates/hc-tui/src/lib.rs
 +++ b/crates/hc-tui/src/lib.rs
-@@ -67,6 +67,8 @@ mod keybind_help;
+@@ -69,6 +69,8 @@ mod keybind_help;
  
  pub mod layout;
  
@@ -3611,10 +3642,10 @@ index 3596843..2903a0c 100644
  /// runtime is gone and `run_options` has restored the terminal.
  fn run_client(options: &Options) -> ExitCode {
 diff --git a/crates/hc-tui/src/operations/action_tests.rs b/crates/hc-tui/src/operations/action_tests.rs
-index a5c0013..da0b585 100644
+index 0e635cd..3750a15 100644
 --- a/crates/hc-tui/src/operations/action_tests.rs
 +++ b/crates/hc-tui/src/operations/action_tests.rs
-@@ -170,8 +170,10 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
+@@ -172,8 +172,10 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
                  ..Default::default()
              }),
              report_created: false,
@@ -3626,7 +3657,7 @@ index a5c0013..da0b585 100644
          }))))
          .unwrap();
 diff --git a/crates/hc-tui/src/operations/creation_tests.rs b/crates/hc-tui/src/operations/creation_tests.rs
-index 1dbee8b..91f098d 100644
+index 6080ee0..0a73c02 100644
 --- a/crates/hc-tui/src/operations/creation_tests.rs
 +++ b/crates/hc-tui/src/operations/creation_tests.rs
 @@ -88,6 +88,7 @@ async fn creation_uses_cas_agreed_adoption_and_preserves_foreign_labels() {
@@ -3648,7 +3679,7 @@ index 1dbee8b..91f098d 100644
          order: vec![],
      };
      store
-@@ -133,6 +136,7 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
+@@ -134,6 +137,7 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
          target: "t1".into(),
          terminal: String::new(),
          vertical: false,
@@ -3656,7 +3687,7 @@ index 1dbee8b..91f098d 100644
          zoomed: false,
      });
      let old_tab = placement.tab.clone();
-@@ -210,8 +214,10 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
+@@ -211,8 +215,10 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
              stale_tabs: Default::default(),
          }),
          report_created: false,
@@ -3668,7 +3699,7 @@ index 1dbee8b..91f098d 100644
      };
      store
 diff --git a/crates/hc-tui/src/operations/edit.rs b/crates/hc-tui/src/operations/edit.rs
-index 6fc18df..43e4ff8 100644
+index 229114d..98ab2d8 100644
 --- a/crates/hc-tui/src/operations/edit.rs
 +++ b/crates/hc-tui/src/operations/edit.rs
 @@ -2,7 +2,7 @@
@@ -3689,7 +3720,7 @@ index 6fc18df..43e4ff8 100644
          /// `keys.command` type="pane" splits then zooms, like the reference.
          zoomed: bool,
      },
-@@ -110,6 +112,30 @@ impl Edit {
+@@ -112,6 +114,30 @@ impl Edit {
          self.apply_verified(document, &BTreeSet::new())
      }
  
@@ -3720,7 +3751,7 @@ index 6fc18df..43e4ff8 100644
      pub(super) fn apply_verified(
          &self,
          document: &mut Document,
-@@ -187,6 +213,20 @@ impl Edit {
+@@ -189,6 +215,20 @@ impl Edit {
                  return Err("Split topology changed; start the drag again".into());
              }
          }
@@ -3741,7 +3772,7 @@ index 6fc18df..43e4ff8 100644
          let tab = document.tabs.entry(self.tab.clone()).or_default();
          let (mut layout, mut ids) = root.layout(tab.focused.as_deref());
          let find = |terminal: &str| {
-@@ -205,27 +245,8 @@ impl Edit {
+@@ -207,27 +247,8 @@ impl Edit {
                  }
              }
              Change::Split {
@@ -3770,7 +3801,7 @@ index 6fc18df..43e4ff8 100644
                  tab.zoomed = zoomed.then(|| terminal.clone());
                  focus = Some(terminal.clone());
              }
-@@ -260,7 +281,8 @@ impl Edit {
+@@ -266,7 +287,8 @@ impl Edit {
                  };
                  focus = Some(terminal.clone());
              }
@@ -3780,7 +3811,7 @@ index 6fc18df..43e4ff8 100644
              Change::NewTab { terminal, name } => {
                  let (single, mapping) = Tree::pane(terminal).layout(Some(terminal));
                  layout = single;
-@@ -374,7 +396,7 @@ pub fn tab_key(machine: Option<&str>, tab: &str) -> String {
+@@ -380,7 +402,7 @@ pub fn tab_key(machine: Option<&str>, tab: &str) -> String {
      crate::project::layout_key(machine, tab)
  }
  
@@ -3790,7 +3821,7 @@ index 6fc18df..43e4ff8 100644
  }
  
 diff --git a/crates/hc-tui/src/operations/herdr_app_tests.rs b/crates/hc-tui/src/operations/herdr_app_tests.rs
-index 2ee5186..1716d54 100644
+index 9237615..6c357f7 100644
 --- a/crates/hc-tui/src/operations/herdr_app_tests.rs
 +++ b/crates/hc-tui/src/operations/herdr_app_tests.rs
 @@ -193,8 +193,10 @@ async fn create_remote_workspace_registers_herdr_app_with_machine_routing() {
@@ -3804,7 +3835,7 @@ index 2ee5186..1716d54 100644
              order: vec![],
          }))))
          .unwrap();
-@@ -265,8 +267,10 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
+@@ -266,8 +268,10 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
              promotion: None,
              space_adoption: None,
              report_created: false,
@@ -3816,7 +3847,7 @@ index 2ee5186..1716d54 100644
          }))))
          .unwrap();
 diff --git a/crates/hc-tui/src/operations/mod.rs b/crates/hc-tui/src/operations/mod.rs
-index dc1b0b4..7f0dc8b 100644
+index 48f8961..99dc73b 100644
 --- a/crates/hc-tui/src/operations/mod.rs
 +++ b/crates/hc-tui/src/operations/mod.rs
 @@ -16,10 +16,12 @@ mod worktree_submodules;
@@ -3872,6 +3903,19 @@ index dc1b0b4..7f0dc8b 100644
      RenameSpace {
          key: String,
          proposal: crate::structure::Adoption,
+diff --git a/crates/hc-tui/src/operations/prune.rs b/crates/hc-tui/src/operations/prune.rs
+index cc5c441..2adf3b8 100644
+--- a/crates/hc-tui/src/operations/prune.rs
++++ b/crates/hc-tui/src/operations/prune.rs
+@@ -13,7 +13,7 @@ use super::rpc::is_gone;
+ use super::{Document, Edit, edit, rebase};
+ use crate::project::machine_of;
+ use crate::structure::is_opaque_id;
+-use hc_proto::client::{CallError, Client};
++use hc_proto::client::Client;
+ use hc_proto::terminal::TerminalParams;
+ use std::collections::BTreeSet;
+ use std::time::Duration;
 diff --git a/crates/hc-tui/src/operations/rebase.rs b/crates/hc-tui/src/operations/rebase.rs
 index 71f97d5..6562bc5 100644
 --- a/crates/hc-tui/src/operations/rebase.rs
@@ -3892,7 +3936,7 @@ index 71f97d5..6562bc5 100644
          .map(|r| r.terminals())
          .unwrap_or_default()
 diff --git a/crates/hc-tui/src/operations/rebase_tests.rs b/crates/hc-tui/src/operations/rebase_tests.rs
-index 5f7b2d4..e48d7ca 100644
+index 10dbf6e..86a8a45 100644
 --- a/crates/hc-tui/src/operations/rebase_tests.rs
 +++ b/crates/hc-tui/src/operations/rebase_tests.rs
 @@ -110,6 +110,7 @@ async fn stale_split_placement_is_rejected_before_terminal_run() {
@@ -3914,7 +3958,7 @@ index 5f7b2d4..e48d7ca 100644
              order: vec![],
          }))))
          .unwrap();
-@@ -169,6 +172,7 @@ fn older_fallback_cannot_resurrect_a_newer_closed_incarnation() {
+@@ -170,6 +173,7 @@ fn older_fallback_cannot_resurrect_a_newer_closed_incarnation() {
          target: "t2".into(),
          terminal: "t4".into(),
          vertical: false,
@@ -3923,10 +3967,10 @@ index 5f7b2d4..e48d7ca 100644
      };
      assert!(mutation.apply(&mut document).is_err());
 diff --git a/crates/hc-tui/src/operations/rpc.rs b/crates/hc-tui/src/operations/rpc.rs
-index a423286..f07328a 100644
+index 6a7ff5d..c925477 100644
 --- a/crates/hc-tui/src/operations/rpc.rs
 +++ b/crates/hc-tui/src/operations/rpc.rs
-@@ -225,7 +225,7 @@ pub(super) async fn run(
+@@ -229,7 +229,7 @@ pub(super) async fn run(
                  && !proposal.custom_label
                  && proposal.name.is_empty()
              {
@@ -3935,7 +3979,7 @@ index a423286..f07328a 100644
                  proposal.name = if name.is_empty() {
                      "workspace".to_owned()
                  } else {
-@@ -233,6 +233,7 @@ pub(super) async fn run(
+@@ -237,6 +237,7 @@ pub(super) async fn run(
                  };
              }
              let address = terminal.address.clone();
@@ -3943,7 +3987,7 @@ index a423286..f07328a 100644
              let cwd = terminal.cwd.clone();
              let mut edit = creation.edit.clone();
              match &mut edit.change {
-@@ -253,16 +254,16 @@ pub(super) async fn run(
+@@ -257,16 +258,16 @@ pub(super) async fn run(
                      Ok(document)
                  }
              })
@@ -3964,7 +4008,7 @@ index a423286..f07328a 100644
                  && let Some(tab_name) = tab_name
                  && let (Some(raw_space), Some(raw_tab)) = (raw_space_label, raw_tab_label)
              {
-@@ -427,7 +428,11 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
+@@ -437,7 +438,11 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
  
  /// Store the place of the terminal a creation started. `edit` names it.
  fn place(document: &mut Document, creation: &Creation, edit: &Edit) -> Result<(), String> {
@@ -3978,11 +4022,11 @@ index a423286..f07328a 100644
      if let Some(proposal) = &creation.space_adoption {
          document
 diff --git a/crates/hc-tui/src/operations/rpc_actions.rs b/crates/hc-tui/src/operations/rpc_actions.rs
-index 4a8713b..8ccc3be 100644
+index 2844322..6bd97d5 100644
 --- a/crates/hc-tui/src/operations/rpc_actions.rs
 +++ b/crates/hc-tui/src/operations/rpc_actions.rs
-@@ -5,6 +5,26 @@ use super::*;
- use hc_proto::{client::Client, terminal::TerminalParams};
+@@ -8,6 +8,26 @@ use hc_proto::{
+ };
  use serde_json::json;
  
 +/// Name a workspace; an empty name gives it the automatic one back.
@@ -4005,10 +4049,10 @@ index 4a8713b..8ccc3be 100644
 +    Ok(())
 +}
 +
- pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcome, String> {
-     match action {
-         Action::RenamePane {
-@@ -31,17 +51,11 @@ pub(super) async fn run_action(client: &Client, action: Action) -> Result<Outcom
+ pub(super) async fn run_action(
+     client: &Client,
+     action: Action,
+@@ -38,17 +58,11 @@ pub(super) async fn run_action(
                  .map_err(|e| e.to_string())?;
              Ok(Outcome::Done)
          }
@@ -4032,10 +4076,10 @@ index 4a8713b..8ccc3be 100644
              moved.apply(document);
              Ok(())
 diff --git a/crates/hc-tui/src/operations/tests.rs b/crates/hc-tui/src/operations/tests.rs
-index 0f2cb5c..24246c1 100644
+index d26dd6e..4b5d1ea 100644
 --- a/crates/hc-tui/src/operations/tests.rs
 +++ b/crates/hc-tui/src/operations/tests.rs
-@@ -483,6 +483,7 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
+@@ -504,6 +504,7 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
          target: "t1".into(),
          terminal: "t2".into(),
          vertical: false,
@@ -4043,7 +4087,7 @@ index 0f2cb5c..24246c1 100644
          zoomed: false,
      })
      .apply(&mut document)
-@@ -491,6 +492,7 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
+@@ -512,6 +513,7 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
          target: "t1".into(),
          terminal: "t3".into(),
          vertical: true,
@@ -4052,10 +4096,10 @@ index 0f2cb5c..24246c1 100644
      })
      .apply(&mut document)
 diff --git a/crates/hc-tui/src/placement.rs b/crates/hc-tui/src/placement.rs
-index ddf91a3..48338a4 100644
+index ddf91a3..cf329c7 100644
 --- a/crates/hc-tui/src/placement.rs
 +++ b/crates/hc-tui/src/placement.rs
-@@ -1,7 +1,74 @@
+@@ -1,7 +1,90 @@
 -//! What a layout edit is built from: facts read from one published view.
 -use crate::project::layout_key;
 +//! What a layout action is built from, whoever asks for it: the running
@@ -4067,7 +4111,7 @@ index ddf91a3..48338a4 100644
 +
 +pub(crate) use creation::{Place, fresh_workspace, opaque_id, program_env, raw_id, suggested_name};
 +
-+use crate::chrome::snapshot::ClientShellWorkspace;
++use crate::chrome::snapshot::{ClientEndpointId, ClientShellSnapshot, ClientShellWorkspace};
 +use crate::operations::{Change, Edit};
 +use crate::project::{Projection, layout_key};
 +use crate::structure::{Adoption, Tree};
@@ -4084,6 +4128,9 @@ index ddf91a3..48338a4 100644
 +    /// The terminal an action starts from: the focused one in the client,
 +    /// the one named on the command line otherwise.
 +    pub focused: Option<&'a str>,
++    /// Agents without a parent get no tab (`open_no_parent_workers_as_popup`),
++    /// as in `projection`.
++    pub popup_orphans: bool,
 +}
 +
 +impl LayoutRead<'_> {
@@ -4091,6 +4138,19 @@ index ddf91a3..48338a4 100644
 +    /// replacement from the terminal a closed marker names.
 +    pub(crate) fn incarnations(&self) -> BTreeMap<String, u64> {
 +        incarnations(self.view)
++    }
++
++    /// The snapshot of one endpoint; the active one may not be listed.
++    fn endpoint_snapshot(&self, endpoint_id: &ClientEndpointId) -> Option<&ClientShellSnapshot> {
++        self.projection
++            .endpoints
++            .iter()
++            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
++            .and_then(|endpoint| endpoint.snapshot.as_deref())
++            .or_else(|| {
++                (endpoint_id == &self.projection.active_endpoint_id)
++                    .then_some(&self.projection.snapshot)
++            })
 +    }
 +
 +    /// An edit of the tab that holds `focused`.
@@ -4133,7 +4193,7 @@ index ddf91a3..48338a4 100644
  
  /// The layout key of every tab a terminal is labelled into.
  pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
-@@ -15,3 +82,21 @@ pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
+@@ -15,3 +98,21 @@ pub(crate) fn occupied_tabs(view: &View) -> BTreeSet<String> {
          })
          .collect()
  }
@@ -4157,22 +4217,26 @@ index ddf91a3..48338a4 100644
 +}
 diff --git a/crates/hc-tui/src/placement/closing.rs b/crates/hc-tui/src/placement/closing.rs
 new file mode 100644
-index 0000000..9354112
+index 0000000..1ff3ffa
 --- /dev/null
 +++ b/crates/hc-tui/src/placement/closing.rs
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,130 @@
 +//! What closing panes needs checked and where the focus goes afterwards.
 +// Derived from herdr src/client/shell/overlay_input.rs and workspace.rs (Apache-2.0).
 +use super::LayoutRead;
++use crate::chrome::snapshot::ClientEndpointId;
 +use crate::operations::Action;
 +
 +impl LayoutRead<'_> {
 +    /// Build `Action::Close`: identity + incarnation fences, a
 +    /// foreign-membership check per pane, and a deterministic fallback focus.
++    /// `endpoint_id` scopes lookup to a single endpoint snapshot so identical
++    /// workspace ids on different machines never collide.
 +    /// `tab` scopes to one tab of the workspace; `None` is the whole space.
 +    /// `previous` is the pane focused before the current one.
 +    pub(crate) fn close_action(
 +        &self,
++        endpoint_id: &ClientEndpointId,
 +        previous: Option<&str>,
 +        workspace_id: &str,
 +        tab: Option<&str>,
@@ -4181,11 +4245,12 @@ index 0000000..9354112
 +        if ids.is_empty() {
 +            return None;
 +        }
-+        let snapshot = &self.projection.snapshot;
-+        let machine = ids
-+            .first()
-+            .and_then(|id| id.split_once('/').map(|(m, _)| m.to_owned()));
-+        let terminals = ids
++        let snapshot = self.endpoint_snapshot(endpoint_id)?;
++        let machine = match endpoint_id {
++            ClientEndpointId::Local => None,
++            ClientEndpointId::Remote(name) => Some(name.clone()),
++        };
++        let terminals: Vec<(String, u64)> = ids
 +            .iter()
 +            .filter_map(|id| {
 +                self.view
@@ -4194,11 +4259,11 @@ index 0000000..9354112
 +                    .map(|t| (id.clone(), t.created_ms))
 +            })
 +            .collect();
-+        let active_machine = match &self.projection.active_endpoint_id {
-+            crate::chrome::snapshot::ClientEndpointId::Local => None,
-+            crate::chrome::snapshot::ClientEndpointId::Remote(name) => Some(name.clone()),
-+        };
-+        let fallback = if machine == active_machine {
++        if terminals.is_empty() {
++            return None;
++        }
++        let is_active_endpoint = *endpoint_id == self.projection.active_endpoint_id;
++        let fallback = if is_active_endpoint {
 +            self.projection
 +                .layouts
 +                .iter()
@@ -4248,10 +4313,14 @@ index 0000000..9354112
 +            remaining
 +                .get(at.saturating_sub(1).min(remaining.len().saturating_sub(1)))
 +                .and_then(|t| {
-+                    self.projection
-+                        .layouts
-+                        .get(&t.tab_id)
-+                        .and_then(|layout| layout.focused.clone())
++                    is_active_endpoint
++                        .then(|| {
++                            self.projection
++                                .layouts
++                                .get(&t.tab_id)
++                                .and_then(|layout| layout.focused.clone())
++                        })
++                        .flatten()
 +                        .or_else(|| {
 +                            snapshot
 +                                .panes
@@ -4284,7 +4353,7 @@ index 0000000..9354112
 +}
 diff --git a/crates/hc-tui/src/placement/creation.rs b/crates/hc-tui/src/placement/creation.rs
 new file mode 100644
-index 0000000..4e05188
+index 0000000..0384f57
 --- /dev/null
 +++ b/crates/hc-tui/src/placement/creation.rs
 @@ -0,0 +1,306 @@
@@ -4398,7 +4467,7 @@ index 0000000..4e05188
 +            })
 +            .map(|d| d.value.clone())
 +            .unwrap_or_default();
-+        let spaces = crate::structure::read(&terms, &app, machine);
++        let spaces = crate::structure::read_with(&terms, &app, machine, self.popup_orphans);
 +        let snapshot = &self.projection.snapshot;
 +        let wanted = match target {
 +            Some((workspace, _)) => Some(workspace),
@@ -4757,7 +4826,7 @@ index 0000000..813e12d
 +    }
 +}
 diff --git a/crates/hc-tui/src/structure/mod.rs b/crates/hc-tui/src/structure/mod.rs
-index 414dab8..46e00e3 100644
+index b19d169..3386c6c 100644
 --- a/crates/hc-tui/src/structure/mod.rs
 +++ b/crates/hc-tui/src/structure/mod.rs
 @@ -1,10 +1,12 @@
@@ -4773,7 +4842,7 @@ index 414dab8..46e00e3 100644
  #[cfg(test)]
  pub(crate) use reader::is_app_space_id;
  pub(crate) use reader::is_opaque_id;
-@@ -119,6 +121,24 @@ impl Document {
+@@ -122,6 +124,24 @@ impl Document {
          Ok(document)
      }
  
@@ -4798,7 +4867,7 @@ index 414dab8..46e00e3 100644
      /// The layout key an adoption gave the tab stored under `key` before.
      pub(crate) fn adopted_tab(&self, key: &str) -> Option<String> {
          self.adoptions.values().find_map(|adoption| {
-@@ -127,6 +147,27 @@ impl Document {
+@@ -130,6 +150,27 @@ impl Document {
              Some(crate::project::layout_key(adoption.machine.as_deref(), &id))
          })
      }
@@ -5214,7 +5283,7 @@ index 0000000..2e657e6
 +    scratch.finish().expect("scratch teardown");
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 200f9a5..86c43a5 100644
+index 38bfc60..911ee3b 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -38,7 +38,7 @@ open during some move on its machine and one for each promotion, with no upper
@@ -5328,10 +5397,10 @@ index e0068a1..3ee0286 100644
    - off-tab recent panes display through `observe` wires and keep the size lease they had while visible, so a program
      isn't resized when you switch away and back (user decision, 2026-11-09); peek panes stay strictly `observe`; the worker popup is interactive;
 diff --git a/docs/runtime.md b/docs/runtime.md
-index 9d3141c..971b089 100644
+index fd51af1..395a6e3 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -155,11 +155,11 @@ Zoom-hidden panes retain pinned current-tab observers; off-tab observers enter
+@@ -161,11 +161,11 @@ Zoom-hidden panes retain pinned current-tab observers; off-tab observers enter
  the bounded LRU, strictly observe-only. Each client tracks per-terminal PTY
  size ownership automatically without configuration: locally created terminals
  and terminals claimed through human input or `take control` resize seamlessly
@@ -5349,10 +5418,10 @@ index 9d3141c..971b089 100644
  When an active viewer detaches, the remaining viewers restore their size
  automatically. If an authorized allocation change arrives during attach, the
 diff --git a/skills/hc-tui/SKILL.md b/skills/hc-tui/SKILL.md
-index 13870a0..6f6cba1 100644
+index c356f71..65df7c7 100644
 --- a/skills/hc-tui/SKILL.md
 +++ b/skills/hc-tui/SKILL.md
-@@ -5,8 +5,8 @@ description: "Use when working in hc-tui and the user asks to open another agent
+@@ -5,8 +5,8 @@ description: "Use when working in hc-tui and the user asks to coordinate or adva
  
  # hc-tui: how the person sees your terminals
  
@@ -5361,22 +5430,20 @@ index 13870a0..6f6cba1 100644
 +hc-tui is a terminal client for `hc`. It renders what `hc` runs, and its
 +`layout` commands place terminals for you. Read `hc --skill` before running any `hc` command:
  the installed `hc` binary is the authority for commands, flags, templates,
- messaging, waits, and recovery; this manual covers only how hc-tui arranges,
- names, and displays terminals. The desktop window has its own manual
-@@ -19,10 +19,32 @@ same space and tab appear as *panes* side by side.
+ messaging, waits, and recovery; this manual covers how hc-tui arranges,
+ names, displays, and coordinates terminals across tabs, workspaces, machines,
+@@ -20,12 +20,33 @@ same space and tab appear as *panes* side by side.
  
  ## Safe commands
  
--Inspect with `hc ls` and `hc get <t>`. From `hc-tui`, run only `--version`,
--`--help`, and `--skill`. Bare `hc-tui` takes over the terminal and waits for a
--person; inside an hc terminal it stops with `nesting is blocked`. Never stop,
--restart, or upgrade the person's `hc` core or `hc-tui` unless asked.
-+Inspect with `hc ls`, `hc get <t>` and `hc-tui layout show`. From `hc-tui`, run
+-Inspect with `hc ls`, `hc get <t>`, and `hc machine ls`. From `hc-tui`, run
+-only `--version`, `--help`, and `--skill`.
++Inspect with `hc ls`, `hc get <t>`, `hc machine ls`, and `hc-tui layout show`. From `hc-tui`, run
 +only `layout`, `--version`, `--help`, and `--skill`.
-+Bare `hc-tui` takes over the terminal and waits for a person; inside an hc
-+terminal it stops with `nesting is blocked`. Never stop, restart, or upgrade
-+the person's `hc` core or `hc-tui` unless asked.
-+
+ Bare `hc-tui` takes over the terminal and waits for a person; inside an hc
+ terminal it stops with `nesting is blocked`. Never stop, restart, or upgrade
+ the person's `hc` core or `hc-tui` unless asked.
+ 
 +## Open, split and name panes
 +
 +When the person asked to see something, `hc-tui layout` puts it where you say.
@@ -5397,19 +5464,20 @@ index 13870a0..6f6cba1 100644
 +Failures are JSON on stderr: `not_found` means the target is gone, `core_stopped`
 +(exit 3) that no core runs. An error with a `"terminal"` means that program runs:
 +never start it twice. After `timeout` look with `show` before you run it again. Close only terminals you started. Done when `show` lists the pane.
- 
++
  ## Choose where the agent appears
  
-@@ -32,7 +54,7 @@ Match the layout to what the person asked for:
- |---|---|
+ Match existing vs new placement to what the person asked for:
+@@ -36,7 +57,7 @@ Match existing vs new placement to what the person asked for:
  | Background helper or quick review ("check this for me") | Default child worker: no `herdr.space` label; appears nested under your agent row and opens in a popup, keeping the tab bar clean. |
  | New tab in the same workspace ("open a new tab with CLI X / model Y to discuss or develop") | Same workspace identity + a new readable `herdr.tab=<name>` (see below). |
+ | New tab or split in *another* existing workspace | Copy the target workspace's `herdr.space` (or fallback `cwd`) from a terminal already in that workspace, plus a new or matching `herdr.tab`. |
 -| Side by side in the current tab ("put it beside me") | Same workspace identity + the caller's existing `herdr.tab` value (auto-split; exact split direction and ratio are layout-managed). |
 +| Side by side in the current tab ("put it beside me") | Same workspace identity + the caller's existing `herdr.tab` value (auto-split), or `hc-tui layout run --split <t> right` to choose the direction and ratio. |
  
- ## Open an agent in the same workspace
+ ## Locate and coordinate existing agents
  
-@@ -158,11 +180,12 @@ depends on `herdr-app` and saved layout documents).
+@@ -253,11 +274,12 @@ depends on `herdr-app` and saved layout documents).
  ## Focus and layout ownership
  
  Layout belongs to the person: never edit the `hc-tui` or `herdr-app` documents
@@ -5423,5 +5491,5 @@ index 13870a0..6f6cba1 100644
 -terminal. External focus requests use the connected core's `hc-tui-focus`
 +terminal; then use `hc-tui layout focus <t>`. External focus requests use the connected core's `hc-tui-focus`
  document (`docs/layout.md`): each request needs a fresh `id`, applies to every
- connected hc-tui viewer, and is dropped while locked or covered by an overlay.
- Prefer targeting an exact terminal address.
+ connected hc-tui viewer on that session, and is dropped while locked or
+ covered by an overlay. Prefer targeting an exact terminal address

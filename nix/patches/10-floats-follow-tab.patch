@@ -7,10 +7,10 @@ tab's terminals. A client started later finds the new id in the layout
 document and ends no float before it has read that document.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 62f0a67..2f27287 100644
+index 343fa01..249af7e 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -117,6 +117,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  - Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
  - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
@@ -63,23 +63,23 @@ index cf089c4..f1a48ba 100644
                  .floats
                  .get(&key)
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 6fc41ac..e1c089c 100644
+index 967f9a8..fe2badc 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
-@@ -71,6 +71,7 @@ mod navigator;
- mod notices;
+@@ -73,6 +73,7 @@ mod notices;
  pub(crate) mod notifications;
  mod notifications_focus;
+ mod overlay;
 +mod owner_follow;
  mod pane;
  mod pane_geometry;
  mod pane_mouse;
 diff --git a/crates/hc-tui/src/app/mod_tests/floats_follow.rs b/crates/hc-tui/src/app/mod_tests/floats_follow.rs
 new file mode 100644
-index 0000000..5192a74
+index 0000000..c1bc585
 --- /dev/null
 +++ b/crates/hc-tui/src/app/mod_tests/floats_follow.rs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,134 @@
 +//! A folder space gets its stable identity when the first tab or split is
 +//! made in it: every terminal is labelled and the tab ids change. Whatever is
 +//! open over such a tab stays open.
@@ -181,7 +181,12 @@ index 0000000..5192a74
 +    let other = base_terms().pop().unwrap();
 +    publish(&mut app, vec![unplaced(), other.clone()]);
 +    app.run_custom_command(&ephemeral("htop"));
-+    app.on_popup_spawned("t9".into(), 9);
++    let id = app
++        .popup_pending
++        .as_ref()
++        .expect("the popup run is armed")
++        .action_id;
++    app.on_popup_spawned(id, "t9".into(), 9);
 +    publish(&mut app, vec![placed(), other]);
 +    assert!(app.popup.is_some(), "nobody switched tabs");
 +    app.focused = Some("t2".into());
@@ -210,7 +215,7 @@ index 0000000..5192a74
 +    assert!(!entry.kill_sent);
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 3fae78e..6dcecfe 100644
+index dad52d7..72a57aa 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
 @@ -25,6 +25,7 @@ mod float_size;
@@ -341,10 +346,10 @@ index 0000000..2b27a7e
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
-index 4241f06..653732e 100644
+index 5639c27..8f0d0f2 100644
 --- a/crates/hc-tui/src/app/popup.rs
 +++ b/crates/hc-tui/src/app/popup.rs
-@@ -381,6 +381,11 @@ impl App {
+@@ -419,6 +419,11 @@ impl App {
              return;
          }
          let focused_owner = self.focused_owner_key();
@@ -356,7 +361,7 @@ index 4241f06..653732e 100644
          if let Some(popup) = &mut self.popup {
              let seen = self.view.inventory.get(&popup.terminal).is_some();
              popup.seen |= seen;
-@@ -390,9 +395,6 @@ impl App {
+@@ -428,9 +433,6 @@ impl App {
                  // The qualified owner tab disappeared for good — kill.
                  // `sync_float_focus` normally demotes a focus switch the
                  // same event; the wrong-owner arm stays defensive.
@@ -367,7 +372,7 @@ index 4241f06..653732e 100644
                      .key
                      .as_ref()
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index 808c231..04a2c77 100644
+index 3e83cf0..79321d7 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
 @@ -47,6 +47,7 @@ impl App {
@@ -379,10 +384,10 @@ index 808c231..04a2c77 100644
              self.apply_branch_overlay();
              self.probe
 diff --git a/crates/hc-tui/src/structure/mod.rs b/crates/hc-tui/src/structure/mod.rs
-index 44722b5..414dab8 100644
+index b78ce79..b19d169 100644
 --- a/crates/hc-tui/src/structure/mod.rs
 +++ b/crates/hc-tui/src/structure/mod.rs
-@@ -118,6 +118,15 @@ impl Document {
+@@ -121,6 +121,15 @@ impl Document {
          }
          Ok(document)
      }
@@ -399,7 +404,7 @@ index 44722b5..414dab8 100644
  
  #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 diff --git a/docs/layout.md b/docs/layout.md
-index a1264a9..200f9a5 100644
+index d1764f3..38bfc60 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -93,6 +93,11 @@ does nothing until a request with a new `id` arrives:

@@ -20,12 +20,11 @@ repeats its claimed size in its facts, since the core applies those too.
 Floats adopted from an earlier window follow the same rule. A terminal nobody
 sized before still takes the size of the first window that shows it.
 
-
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index a56a9ee..81a732f 100644
+index c18bef2..115f6aa 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -18,7 +18,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -113,7 +113,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Changed
  
@@ -471,7 +470,7 @@ index 0000000..c08bbab
 +    assert_eq!(last, ["t2"]);
 +}
 diff --git a/crates/hc-tui/src/app/float.rs b/crates/hc-tui/src/app/float.rs
-index e7b1d59..b831475 100644
+index c10333f..416d58b 100644
 --- a/crates/hc-tui/src/app/float.rs
 +++ b/crates/hc-tui/src/app/float.rs
 @@ -10,7 +10,7 @@
@@ -483,7 +482,7 @@ index e7b1d59..b831475 100644
  use super::popup::{FLOAT_COMMAND_LABEL, FLOAT_OWNER_LABEL, POPUP_LABEL, PopupState, popup_fit};
  use super::*;
  use crate::config::CustomCommandKeybind;
-@@ -209,6 +209,16 @@ impl App {
+@@ -211,6 +211,16 @@ impl App {
          resolve_float_size(&self.live, command, width, height)
      }
  
@@ -500,7 +499,7 @@ index e7b1d59..b831475 100644
      fn clear_owner_restore(&mut self, owner: &str) {
          for (other_key, other) in self.floats.iter_mut() {
              if other_key.owner == owner {
-@@ -236,13 +246,17 @@ impl App {
+@@ -238,13 +248,17 @@ impl App {
          let key = popup.key.expect("persistent popups carry a key");
          let (width, height) = self.float_size(&key.command, popup.width, popup.height);
          let mut pane = popup.pane;
@@ -523,7 +522,7 @@ index e7b1d59..b831475 100644
          pane.on_view(&self.view);
          // Nothing draws a hidden float: its images leave the host with the
          // next frame, and the retained screen must not hold their pixels.
-@@ -278,13 +292,17 @@ impl App {
+@@ -280,13 +294,17 @@ impl App {
              .remove(&entry.terminal)
              .unwrap_or_else(|| self.new_pane());
          pane.set_kitty_graphics(self.host_graphics_enabled());
@@ -546,7 +545,7 @@ index e7b1d59..b831475 100644
          pane.on_view(&self.view);
          self.popup = Some(PopupState {
              pane,
-@@ -313,13 +331,17 @@ impl App {
+@@ -315,13 +333,17 @@ impl App {
      ) {
          let (width, height) = self.float_size(&key.command, width, height);
          let mut pane = self.new_image_pane();
@@ -569,7 +568,7 @@ index e7b1d59..b831475 100644
          pane.on_view(&self.view);
          self.drop_float(&key, Some(terminal.as_str()));
          // Only the last-shown float of an owner may come back.
-@@ -348,6 +370,7 @@ impl App {
+@@ -350,6 +372,7 @@ impl App {
          entry.width = width;
          entry.height = height;
          let mut lease = self.new_pane();
@@ -577,7 +576,7 @@ index e7b1d59..b831475 100644
          let (cols, rows) = resolve_popup_geometry(width, height, self.float_area())
              .map(|geometry| (geometry.terminal_cols, geometry.terminal_rows))
              .or_else(|| {
-@@ -357,11 +380,14 @@ impl App {
+@@ -359,11 +382,14 @@ impl App {
                      .map(|term| (term.cols, term.rows))
              })
              .unwrap_or((80, 24));
@@ -597,7 +596,7 @@ index e7b1d59..b831475 100644
          lease.on_view(&self.view);
          let terminal = entry.terminal.clone();
          self.drop_float(&key, Some(terminal.as_str()));
-@@ -397,6 +423,7 @@ impl App {
+@@ -399,6 +425,7 @@ impl App {
      /// current binding geometry (or stored fallback) — the percent/cell
      /// request follows the new frame just like the visible popup's refit.
      pub(super) fn floats_resize(&mut self, area: ratatui::layout::Rect) {
@@ -605,7 +604,7 @@ index e7b1d59..b831475 100644
          for (key, entry) in self.floats.iter_mut() {
              let (width, height) =
                  resolve_float_size(&self.live, &key.command, entry.width, entry.height);
-@@ -405,7 +432,7 @@ impl App {
+@@ -407,7 +434,7 @@ impl App {
              if let Some(geometry) = resolve_popup_geometry(width, height, area)
                  && let Some(lease) = self.size_leases.get_mut(&entry.terminal)
              {
@@ -615,7 +614,7 @@ index e7b1d59..b831475 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
-index de2e2ed..0e2145b 100644
+index 3401a91..35dbade 100644
 --- a/crates/hc-tui/src/app/input_dispatch.rs
 +++ b/crates/hc-tui/src/app/input_dispatch.rs
 @@ -7,6 +7,9 @@ impl App {
@@ -628,7 +627,7 @@ index de2e2ed..0e2145b 100644
          self.settle_startup_focus(&ev);
          self.note_user_input(&ev, std::time::Instant::now());
          // While an image read is in flight, terminal-directed input —
-@@ -24,43 +27,8 @@ impl App {
+@@ -24,53 +27,8 @@ impl App {
          let mode_before = self.mode.clone();
          let mut dirty = true;
          match ev {
@@ -637,11 +636,13 @@ index de2e2ed..0e2145b 100644
 -                // The rows a drag was measured on are gone.
 -                self.end_presses();
 -                self.sizing.authorize_local_geometry();
--                // Last frame's overlay hit rectangles no longer match
--                // the screen: the next draw rebuilds them, and a stale
--                // "confirmation visible" never confirms a deletion.
--                self.worktree_hits = Default::default();
+-                // Last frame's shell and overlay hit rectangles no longer
+-                // match the screen: clear every cached hit map until the next
+-                // draw rebuilds them, so stale geometry never mis-clicks or
+-                // confirms a deletion.
+-                self.clear_hit_caches();
 -                self.popup_resize();
+-                self.pending_mode_reassert = true;
 -                if let Some(geometry) = crate::mouse_geometry::HostGeometry::current() {
 -                    let pitch = (
 -                        geometry.width_px / u32::from(geometry.cols),
@@ -656,11 +657,19 @@ index de2e2ed..0e2145b 100644
 -                }
 -            }
 -            UiEvent::Focus(focused) => {
+-                let was_focused = self.outer_focused;
 -                self.outer_focused = Some(focused);
 -                if focused {
 -                    // The next draw claims the size of everything shown.
 -                    self.sizing.authorize_local_geometry();
 -                    let _ = (self.host_control)(crate::host::SCHEME_QUERY.as_bytes());
+-                    let cooled_down = self.last_mode_reassert.is_none_or(|at| {
+-                        Instant::now().saturating_duration_since(at)
+-                            >= std::time::Duration::from_millis(250)
+-                    });
+-                    if was_focused != Some(true) || cooled_down {
+-                        self.pending_mode_reassert = true;
+-                    }
 -                    self.mark_active_seen();
 -                } else {
 -                    // The release may go to another window.
@@ -674,8 +683,8 @@ index de2e2ed..0e2145b 100644
              UiEvent::Paste(text) => {
                  // Paste is never parsed as UI keys. The image bridge
                  // claims an empty paste (image-only Ctrl+Shift+V) or a
-@@ -147,6 +115,46 @@ impl App {
-         dirty || self.focused != before || self.mode != mode_before
+@@ -188,6 +146,56 @@ impl App {
+         }
      }
  
 +    fn on_host_resize(&mut self, cols: u16, rows: u16) {
@@ -683,11 +692,13 @@ index de2e2ed..0e2145b 100644
 +        // The rows a drag was measured on are gone.
 +        self.end_presses();
 +        self.sizing.host_resized(self.area);
-+        // Last frame's overlay hit rectangles no longer match
-+        // the screen: the next draw rebuilds them, and a stale
-+        // "confirmation visible" never confirms a deletion.
-+        self.worktree_hits = Default::default();
++        // Last frame's shell and overlay hit rectangles no longer
++        // match the screen: clear every cached hit map until the next
++        // draw rebuilds them, so stale geometry never mis-clicks or
++        // confirms a deletion.
++        self.clear_hit_caches();
 +        self.popup_resize();
++        self.pending_mode_reassert = true;
 +        if let Some(geometry) = crate::mouse_geometry::HostGeometry::current() {
 +            let pitch = (
 +                geometry.width_px / u32::from(geometry.cols),
@@ -703,11 +714,19 @@ index de2e2ed..0e2145b 100644
 +    }
 +
 +    fn on_host_focus(&mut self, focused: bool) {
++        let was_focused = self.outer_focused;
 +        self.outer_focused = Some(focused);
 +        if focused {
 +            // The next draw claims the size of everything shown.
 +            self.sizing.authorize_local_geometry();
 +            let _ = (self.host_control)(crate::host::SCHEME_QUERY.as_bytes());
++            let cooled_down = self.last_mode_reassert.is_none_or(|at| {
++                Instant::now().saturating_duration_since(at)
++                    >= std::time::Duration::from_millis(250)
++            });
++            if was_focused != Some(true) || cooled_down {
++                self.pending_mode_reassert = true;
++            }
 +            self.mark_active_seen();
 +        } else {
 +            self.sizing.lose_focus();
@@ -718,11 +737,11 @@ index de2e2ed..0e2145b 100644
 +        self.pane.focused(focused);
 +    }
 +
-     /// Overlays with no text field that sit over the pane (when no popup
-     /// terminal is on top) and must swallow paste and IME/committed text
-     /// rather than leaking it to the pane behind.
+     /// Derived from herdr src/client/shell/input.rs `host_text_commit`
+     /// (Apache-2.0): while the host reports every key as an escape
+     /// code, plain arriving text is an IME/compose commit — forward it
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index e46b4ed..6b39059 100644
+index 11a6002..4b4a0f8 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -41,6 +41,7 @@ mod file_preview_input;
@@ -792,10 +811,10 @@ index f995154..8100b8b 100644
 +    );
 +}
 diff --git a/crates/hc-tui/src/app/pane/events.rs b/crates/hc-tui/src/app/pane/events.rs
-index 752a62d..d9fde42 100644
+index 6f8d767..54a2969 100644
 --- a/crates/hc-tui/src/app/pane/events.rs
 +++ b/crates/hc-tui/src/app/pane/events.rs
-@@ -275,39 +275,54 @@ impl Pane {
+@@ -290,39 +290,54 @@ impl Pane {
                  leave_live(live);
                  self.arm_down(spec, why, 0, now);
              }
@@ -880,7 +899,7 @@ index 752a62d..d9fde42 100644
  
      /// Queues an automatic reply; a Full writer parks it (bounded) and
 diff --git a/crates/hc-tui/src/app/pane/lifecycle.rs b/crates/hc-tui/src/app/pane/lifecycle.rs
-index f9c3635..074e31b 100644
+index d1748f6..a90aaf2 100644
 --- a/crates/hc-tui/src/app/pane/lifecycle.rs
 +++ b/crates/hc-tui/src/app/pane/lifecycle.rs
 @@ -46,6 +46,7 @@ impl Pane {
@@ -944,10 +963,10 @@ index c57eeca..5704eb3 100644
              self.push_controls();
          }
 diff --git a/crates/hc-tui/src/app/pane/open.rs b/crates/hc-tui/src/app/pane/open.rs
-index 668dcb0..39efad1 100644
+index 76c68bd..c606de8 100644
 --- a/crates/hc-tui/src/app/pane/open.rs
 +++ b/crates/hc-tui/src/app/pane/open.rs
-@@ -64,11 +64,7 @@ impl Pane {
+@@ -72,11 +72,7 @@ impl Pane {
          let negotiated = attach.resize_notifications();
          let size_control = attach.size_control();
          let desired_facts = if spec.role != Role::Observe {
@@ -960,7 +979,7 @@ index 668dcb0..39efad1 100644
          } else {
              None
          };
-@@ -101,6 +97,7 @@ impl Pane {
+@@ -109,6 +105,7 @@ impl Pane {
              open_size: intent.size,
              size_owned,
              force_size_claim: false,
@@ -1055,10 +1074,10 @@ index 8b32c7d..25cb8f8 100644
      match item {
          Pending::Key(key) | Pending::Prepared(_, key) => Pending::Prepared(bytes, key),
 diff --git a/crates/hc-tui/src/app/pane/size_control_tests.rs b/crates/hc-tui/src/app/pane/size_control_tests.rs
-index dbaeac7..6293c77 100644
+index f37563f..d06b2f3 100644
 --- a/crates/hc-tui/src/app/pane/size_control_tests.rs
 +++ b/crates/hc-tui/src/app/pane/size_control_tests.rs
-@@ -239,3 +239,116 @@ async fn a_focused_window_claims_a_size_control_wire_with_resize_then_focus() {
+@@ -286,3 +286,116 @@ async fn a_focused_window_claims_a_size_control_wire_with_resize_then_focus() {
          assert_eq!(read_kind(&mut core, CH, Kind::Focus).await.payload, [1]);
      }
  }
@@ -1258,7 +1277,7 @@ index 9c6dd5b..3c543cf 100644
      pub(super) resize_echoes: resize_echo::ResizeEchoes,
      /// Latest authorized size awaiting a send (coalesced on Full).
 diff --git a/crates/hc-tui/src/app/pane/surface.rs b/crates/hc-tui/src/app/pane/surface.rs
-index b4442be..06198a8 100644
+index 76375c2..b4ecec1 100644
 --- a/crates/hc-tui/src/app/pane/surface.rs
 +++ b/crates/hc-tui/src/app/pane/surface.rs
 @@ -9,8 +9,7 @@ impl Pane {
@@ -1272,7 +1291,7 @@ index b4442be..06198a8 100644
          {
              live.desired_facts = Some(display);
 diff --git a/crates/hc-tui/src/app/popup.rs b/crates/hc-tui/src/app/popup.rs
-index 653732e..dfdbb07 100644
+index 8f0d0f2..2652ef6 100644
 --- a/crates/hc-tui/src/app/popup.rs
 +++ b/crates/hc-tui/src/app/popup.rs
 @@ -5,7 +5,7 @@
@@ -1299,16 +1318,16 @@ index 653732e..dfdbb07 100644
  }
  
  fn vt_scroll_metrics(vt: &hc_vt::Vt) -> Option<crate::chrome::scroll::ScrollMetrics> {
-@@ -287,7 +291,7 @@ impl App {
-         let mut pane = self.new_image_pane();
-         let area = self.popup_geometry_area(false);
+@@ -325,7 +329,7 @@ impl App {
+             self.frame_area()
+         };
          if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
 -            popup_fit(&mut pane, geometry);
 +            popup_fit(&mut pane, geometry, OpenIntent::LOCAL);
          }
          pane.want(Some(Spec {
              terminal: terminal.clone(),
-@@ -496,15 +500,19 @@ impl App {
+@@ -540,15 +544,19 @@ impl App {
          let float_area = self.float_area();
          let persistent = self.popup.as_ref().is_some_and(|popup| popup.persistent);
          let area = self.popup_geometry_area(persistent);
@@ -1346,10 +1365,10 @@ index 498253b..60f442e 100644
          if !crate::restart::is_restart(env, pid) {
              self.sizing.open_window();
 diff --git a/crates/hc-tui/src/app/runtime.rs b/crates/hc-tui/src/app/runtime.rs
-index d65a2b3..439610b 100644
+index e2d44fb..12b820f 100644
 --- a/crates/hc-tui/src/app/runtime.rs
 +++ b/crates/hc-tui/src/app/runtime.rs
-@@ -15,6 +15,7 @@ impl App {
+@@ -23,6 +23,7 @@ impl App {
              return Ok(());
          }
          let size = term.size()?;
@@ -1358,7 +1377,7 @@ index d65a2b3..439610b 100644
          // The same lifecycle ratatui's `try_draw` runs, except the
          // resolved host cursor is handed to the backend between compose
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index 9a56df4..9697622 100644
+index 9d035db..46e61bf 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
 @@ -37,15 +37,33 @@ struct OwnedSize {
@@ -1394,7 +1413,7 @@ index 9a56df4..9697622 100644
 +    /// The window size whose resize was the first use, until its event passed.
 +    first_size: Option<(u16, u16)>,
      local_focus_epoch: u64,
-     submitted_epochs: BTreeMap<u64, u64>,
+     submitted_epochs: BTreeMap<ActionId, u64>,
      pub(super) pending_effect: Option<PendingLocalEffect>,
 @@ -57,9 +75,11 @@ impl SizingState {
              core_id: None,
@@ -1461,7 +1480,7 @@ index 9a56df4..9697622 100644
      }
  
      /// Explicit local layout mutation on the focused tab (split, ratio drag,
-@@ -176,6 +225,7 @@ impl SizingState {
+@@ -182,6 +231,7 @@ impl SizingState {
                  self.core_id = current.map(str::to_owned);
                  self.owned.clear();
                  self.claim_next.clear();
@@ -1469,7 +1488,7 @@ index 9a56df4..9697622 100644
                  self.submitted_epochs.clear();
                  self.pending_effect = None;
              }
-@@ -272,6 +322,9 @@ impl SizingState {
+@@ -278,6 +328,9 @@ impl SizingState {
              return OpenIntent::PASSIVE;
          };
          let authorized = self.claim_next.remove(target);
@@ -1479,7 +1498,7 @@ index 9a56df4..9697622 100644
          let owned = self.owned.get(target).map(|size| size.requested);
          if authorized || owned.is_some() {
              self.record_claimed(target, alloc, view);
-@@ -289,18 +342,29 @@ impl SizingState {
+@@ -295,18 +348,29 @@ impl SizingState {
      /// each local geometry action, gaining the focus included, into a claim on
      /// everything shown, whoever sized it before. It is no claim by itself:
      /// two windows on two computers can both believe they have the focus.
@@ -1509,7 +1528,7 @@ index 9a56df4..9697622 100644
          // Whatever resized the pane (this client, another one, a headless
          // command or a neighbour that ended), the owner's terminal follows.
          // A pane sized by another client stays passive.
-@@ -309,7 +373,7 @@ impl SizingState {
+@@ -315,7 +379,7 @@ impl SizingState {
              self.local_geometry || lagged || size.requested != alloc
          });
          let decides = self.local_geometry && window_focused;
@@ -1518,7 +1537,7 @@ index 9a56df4..9697622 100644
          if claim {
              self.record_claimed(id, alloc, view);
              (SizeIntent::Claim, OpenIntent::LOCAL)
-@@ -332,7 +396,9 @@ impl SizingState {
+@@ -338,7 +402,9 @@ impl SizingState {
      pub(super) fn finish_geometry_pass(&mut self, settling: bool, shown: bool) {
          if !settling && !self.awaits_creation() {
              self.local_geometry &= !shown;
@@ -1530,13 +1549,13 @@ index 9a56df4..9697622 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/tiled_geometry.rs b/crates/hc-tui/src/app/tiled_geometry.rs
-index 5b259b9..3b3b40f 100644
+index 355ae68..a51f75b 100644
 --- a/crates/hc-tui/src/app/tiled_geometry.rs
 +++ b/crates/hc-tui/src/app/tiled_geometry.rs
 @@ -60,7 +60,7 @@ impl App {
          // must not resize panes the confirmed layout will cover. Geometry
          // still draws; size claims wait for the write to settle.
-         let settling = self.pending_actions > 0;
+         let settling = self.pending_layout_actions() > 0;
 -        let window_focused = self.outer_focused.unwrap_or(self.sizing.just_opened());
 +        let window_focused = self.outer_focused == Some(true) || self.sizing.first_use();
          let mut shown = false;
@@ -1741,7 +1760,7 @@ index 76bb72a..a305f1d 100644
 +#[path = "first_use_tests.rs"]
 +mod first_use;
 diff --git a/crates/hc-tui/src/app/worker_popup.rs b/crates/hc-tui/src/app/worker_popup.rs
-index 30c9a51..d3bb399 100644
+index 568de84..dc2cb39 100644
 --- a/crates/hc-tui/src/app/worker_popup.rs
 +++ b/crates/hc-tui/src/app/worker_popup.rs
 @@ -3,7 +3,7 @@
@@ -1763,7 +1782,7 @@ index 30c9a51..d3bb399 100644
          self.popup = Some(PopupState {
              pane,
 diff --git a/docs/layout.md b/docs/layout.md
-index b78b3ca..440cee0 100644
+index abe4f55..90d5d65 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -232,8 +232,8 @@ moved by then. Size ownership is tracked per terminal automatically: a locally
@@ -1808,10 +1827,10 @@ index f27eb93..504b97e 100644
      isn't resized when you switch away and back (user decision, 2026-11-09); peek panes stay strictly `observe`; the worker popup is interactive;
    - when another client owns the size, show a banner and offer "take control";
 diff --git a/docs/runtime.md b/docs/runtime.md
-index 51945a7..b8c7799 100644
+index e4c54c2..0380911 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -167,13 +167,23 @@ window has the focus and acts: gaining the focus, a resize of the window or its
+@@ -170,13 +170,23 @@ window has the focus and acts: gaining the focus, a resize of the window or its
  sidebar, or a switch of the shown tab makes the client claim every tiled pane it
  shows, once. Having the focus is no claim by itself, because two windows on two
  computers can both have it.

@@ -10,10 +10,10 @@ Writers that collide now retry with short random pauses for up to three
 seconds. Eight immediate attempts were not enough for about ten writers.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index df7db59..994e537 100644
+index 44d1de8..f1a0ab6 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -20,6 +20,8 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -115,6 +115,8 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Fixed
  
@@ -23,10 +23,10 @@ index df7db59..994e537 100644
  - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
 diff --git a/crates/hc-tui/src/app/creation.rs b/crates/hc-tui/src/app/creation.rs
-index ee6b82e..f532878 100644
+index 80ee781..e35cb7d 100644
 --- a/crates/hc-tui/src/app/creation.rs
 +++ b/crates/hc-tui/src/app/creation.rs
-@@ -411,7 +411,8 @@ impl App {
+@@ -416,7 +416,8 @@ impl App {
                  tab: tab_key.clone(),
                  space: space_key,
                  fallback: crate::structure::Tree::pane("pending-created-terminal"),
@@ -49,10 +49,10 @@ index 5b1e867..1bdb94c 100644
          }
      }
 diff --git a/crates/hc-tui/src/app/shared.rs b/crates/hc-tui/src/app/shared.rs
-index 1348709..e20ea27 100644
+index 21c6109..0ea4712 100644
 --- a/crates/hc-tui/src/app/shared.rs
 +++ b/crates/hc-tui/src/app/shared.rs
-@@ -263,6 +263,7 @@ impl App {
+@@ -549,6 +549,7 @@ impl App {
              space: crate::project::layout_key(machine, space),
              fallback: self.projection.layouts.get(tab)?.root.clone()?,
              incarnations: self.incarnations(),
@@ -60,7 +60,7 @@ index 1348709..e20ea27 100644
              change,
          })
      }
-@@ -325,6 +326,7 @@ impl App {
+@@ -606,6 +607,7 @@ impl App {
              space: crate::project::layout_key(machine.as_deref(), workspace_id),
              fallback: self.projection.layouts.get(tab_id)?.root.clone()?,
              incarnations: self.incarnations(),
@@ -69,10 +69,10 @@ index 1348709..e20ea27 100644
          })
      }
 diff --git a/crates/hc-tui/src/lib.rs b/crates/hc-tui/src/lib.rs
-index 9e80434..9d9076c 100644
+index c423dbb..e962983 100644
 --- a/crates/hc-tui/src/lib.rs
 +++ b/crates/hc-tui/src/lib.rs
-@@ -70,6 +70,7 @@ pub mod layout;
+@@ -72,6 +72,7 @@ pub mod layout;
  pub mod nesting;
  
  pub mod operations;
@@ -81,10 +81,10 @@ index 9e80434..9d9076c 100644
  pub mod structure;
  
 diff --git a/crates/hc-tui/src/operations/action_tests.rs b/crates/hc-tui/src/operations/action_tests.rs
-index c0236f5..a5c0013 100644
+index c871cb9..0e635cd 100644
 --- a/crates/hc-tui/src/operations/action_tests.rs
 +++ b/crates/hc-tui/src/operations/action_tests.rs
-@@ -156,6 +156,7 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
+@@ -158,6 +158,7 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
                  space: space_key.into(),
                  fallback: crate::structure::Tree::pane("pending-created-terminal"),
                  incarnations: BTreeMap::new(),
@@ -137,10 +137,10 @@ index 0000000..04df442
 +    }
 +}
 diff --git a/crates/hc-tui/src/operations/creation_tests.rs b/crates/hc-tui/src/operations/creation_tests.rs
-index 6f4e6ba..1dbee8b 100644
+index c4f2f5b..6080ee0 100644
 --- a/crates/hc-tui/src/operations/creation_tests.rs
 +++ b/crates/hc-tui/src/operations/creation_tests.rs
-@@ -251,6 +251,7 @@ fn tab_movement_wraps_and_removes_closed_ids_but_preserves_new_concurrent_tabs()
+@@ -253,6 +253,7 @@ fn tab_movement_wraps_and_removes_closed_ids_but_preserves_new_concurrent_tabs()
          tab: "0:/a".into(),
          fallback: Tree::pane("t1"),
          incarnations: BTreeMap::new(),
@@ -149,7 +149,7 @@ index 6f4e6ba..1dbee8b 100644
              tab_id: "a".into(),
              direction: -1,
 diff --git a/crates/hc-tui/src/operations/edit.rs b/crates/hc-tui/src/operations/edit.rs
-index 20a10c8..6fc18df 100644
+index b7f95c1..229114d 100644
 --- a/crates/hc-tui/src/operations/edit.rs
 +++ b/crates/hc-tui/src/operations/edit.rs
 @@ -31,6 +31,9 @@ pub struct Edit {
@@ -162,7 +162,7 @@ index 20a10c8..6fc18df 100644
      pub change: Change,
  }
  
-@@ -327,13 +330,20 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
+@@ -333,13 +336,20 @@ pub fn migrate(document: &mut Document, aliases: &[(String, String)]) {
  
  pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
      document.closed.insert(terminal.to_owned(), created_ms);
@@ -186,7 +186,7 @@ index 20a10c8..6fc18df 100644
              tab.focused = tab
                  .previous
                  .clone()
-@@ -348,14 +358,14 @@ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
+@@ -354,14 +364,14 @@ pub fn hide(document: &mut Document, terminal: &str, created_ms: u64) {
                          .and_then(|r| r.terminals().first().cloned())
                  });
          }
@@ -243,7 +243,7 @@ index 9c6d1e0..c3dd1f3 100644
  
  /// Returns `Ok(Some(patched))` when a write is needed, `Ok(None)` when the
 diff --git a/crates/hc-tui/src/operations/herdr_app_tests.rs b/crates/hc-tui/src/operations/herdr_app_tests.rs
-index edc32fd..2ee5186 100644
+index d73a80d..9237615 100644
 --- a/crates/hc-tui/src/operations/herdr_app_tests.rs
 +++ b/crates/hc-tui/src/operations/herdr_app_tests.rs
 @@ -178,6 +178,7 @@ async fn create_remote_workspace_registers_herdr_app_with_machine_routing() {
@@ -254,7 +254,7 @@ index edc32fd..2ee5186 100644
                  change: Change::NewTab {
                      terminal: String::new(),
                      name: String::new(),
-@@ -255,6 +256,7 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
+@@ -256,6 +257,7 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
                  space: space_key.into(),
                  fallback: crate::structure::Tree::pane("pending"),
                  incarnations: BTreeMap::new(),
@@ -263,7 +263,7 @@ index edc32fd..2ee5186 100644
                      terminal: String::new(),
                      name: String::new(),
 diff --git a/crates/hc-tui/src/operations/mod.rs b/crates/hc-tui/src/operations/mod.rs
-index 7108651..dc1b0b4 100644
+index 1090ea9..48f8961 100644
 --- a/crates/hc-tui/src/operations/mod.rs
 +++ b/crates/hc-tui/src/operations/mod.rs
 @@ -1,10 +1,12 @@
@@ -289,10 +289,10 @@ index 7108651..dc1b0b4 100644
  pub use space_order::SpaceMove;
 diff --git a/crates/hc-tui/src/operations/prune.rs b/crates/hc-tui/src/operations/prune.rs
 new file mode 100644
-index 0000000..70dd2dc
+index 0000000..cc5c441
 --- /dev/null
 +++ b/crates/hc-tui/src/operations/prune.rs
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,157 @@
 +//! Take dead panes out of the stored layout, in a write that is made anyway.
 +//!
 +//! A program that ends by itself leaves its pane in the stored trees: no
@@ -304,6 +304,7 @@ index 0000000..70dd2dc
 +//! numbers up and never gives one out twice, so `not_found` stays true. A
 +//! finished or kept terminal can come back and a machine that does not answer
 +//! says nothing: both keep their place.
++use super::rpc::is_gone;
 +use super::{Document, Edit, edit, rebase};
 +use crate::project::machine_of;
 +use crate::structure::is_opaque_id;
@@ -329,11 +330,6 @@ index 0000000..70dd2dc
 +    gone: BTreeSet<String>,
 +    /// A lookup ran out of time: the next ones would too.
 +    stopped: bool,
-+}
-+
-+/// The core removed the terminal and will not bring it back.
-+pub(super) fn removed(error: &CallError) -> bool {
-+    error.is_not_found() || error.is_kind("removed")
 +}
 +
 +impl<'a> Prune<'a> {
@@ -362,7 +358,7 @@ index 0000000..70dd2dc
 +                caller: None,
 +            });
 +            match tokio::time::timeout_at(until, lookup).await {
-+                Ok(Err(error)) if removed(&error) => {
++                Ok(Err(error)) if is_gone(&error) => {
 +                    answers.gone.insert(terminal);
 +                }
 +                Ok(_) => {}
@@ -456,7 +452,7 @@ index 0000000..70dd2dc
 +mod tests;
 diff --git a/crates/hc-tui/src/operations/prune_tests.rs b/crates/hc-tui/src/operations/prune_tests.rs
 new file mode 100644
-index 0000000..99e0e77
+index 0000000..78dd552
 --- /dev/null
 +++ b/crates/hc-tui/src/operations/prune_tests.rs
 @@ -0,0 +1,186 @@
@@ -497,7 +493,7 @@ index 0000000..99e0e77
 +    });
 +    store.submit(request(Action::Edit(edit))).unwrap();
 +    let outcome = tokio::time::timeout(testcore::DEADLINE, store.results.recv()).await;
-+    assert!(outcome.unwrap().unwrap().is_ok());
++    assert!(outcome.unwrap().unwrap().result.is_ok());
 +    server.await.unwrap()
 +}
 +
@@ -647,7 +643,7 @@ index 0000000..99e0e77
 +    assert!(written.adoptions.contains_key(&alive));
 +}
 diff --git a/crates/hc-tui/src/operations/rpc.rs b/crates/hc-tui/src/operations/rpc.rs
-index fbef370..a423286 100644
+index 0ac47ae..6a7ff5d 100644
 --- a/crates/hc-tui/src/operations/rpc.rs
 +++ b/crates/hc-tui/src/operations/rpc.rs
 @@ -1,3 +1,4 @@
@@ -695,16 +691,7 @@ index fbef370..a423286 100644
          return edit.apply(document);
      };
      let (tab, _) = rebase::canonical(document, &edit.tab, &edit.space);
-@@ -97,7 +106,7 @@ async fn apply_edit(client: &Client, edit: &Edit, document: &mut Document) -> Re
-             .await
-         {
-             Ok(record) => record.state == "finished",
--            Err(error) => error.is_not_found() || error.is_kind("removed"),
-+            Err(error) => super::prune::removed(&error),
-         };
-         if !confirmed {
-             // An extra live or unverified leaf means the topology cannot match.
-@@ -120,6 +129,7 @@ pub(super) async fn run(
+@@ -121,6 +130,7 @@ pub(super) async fn run(
      if request.core.is_empty() || client.core().id != request.core {
          return Err("Core identity changed; wait for the inventory to reconnect".into());
      }
@@ -712,7 +699,7 @@ index fbef370..a423286 100644
      if matches!(&request.action, Action::Create(_) | Action::Close { .. }) {
          if !client.capabilities().has_method("doc.set") {
              return Err("Core does not offer doc.set".into());
-@@ -131,8 +141,9 @@ pub(super) async fn run(
+@@ -132,8 +142,9 @@ pub(super) async fn run(
              })
              .await
              .map_err(|e| e.to_string())?;
@@ -723,7 +710,7 @@ index fbef370..a423286 100644
              validate_creation(creation, &document)?;
          }
      }
-@@ -192,9 +203,9 @@ pub(super) async fn run(
+@@ -196,9 +207,9 @@ pub(super) async fn run(
          Action::Edit(edit) => {
              let local_effect = edit.local_effect();
              update_with(client, |mut document| {
@@ -735,7 +722,7 @@ index fbef370..a423286 100644
                      Ok(document)
                  }
              })
-@@ -205,7 +216,7 @@ pub(super) async fn run(
+@@ -209,7 +220,7 @@ pub(super) async fn run(
              })
          }
          Action::Create(mut creation) => {
@@ -744,7 +731,7 @@ index fbef370..a423286 100644
                  return Ok(Outcome::Done);
              };
              let raw_space_label = creation.params.labels.get("herdr.space").cloned();
-@@ -223,7 +234,7 @@ pub(super) async fn run(
+@@ -227,7 +238,7 @@ pub(super) async fn run(
              }
              let address = terminal.address.clone();
              let cwd = terminal.cwd.clone();
@@ -753,7 +740,7 @@ index fbef370..a423286 100644
              match &mut edit.change {
                  Change::Split { terminal: id, .. } | Change::NewTab { terminal: id, .. } => {
                      *id = terminal.address
-@@ -234,34 +245,13 @@ pub(super) async fn run(
+@@ -238,34 +249,13 @@ pub(super) async fn run(
                  Change::NewTab { name, .. } => Some(name.clone()),
                  _ => None,
              };
@@ -794,7 +781,7 @@ index fbef370..a423286 100644
              })
              .await?;
              written.local_effect = LocalLayoutEffect {
-@@ -435,27 +425,57 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
+@@ -445,27 +435,57 @@ pub(super) async fn rm_after_kill(client: &Client, terminal: &str) -> Result<(),
      }
  }
  
@@ -855,7 +842,7 @@ index fbef370..a423286 100644
      super::adoption::prepare(client, creation).await?;
      let current = client
          .doc_get(DocGetParams {
-@@ -464,7 +484,9 @@ async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, Str
+@@ -474,7 +494,9 @@ async fn spawn(client: &Client, creation: &mut Creation) -> Result<Terminal, Str
          })
          .await
          .map_err(|e| e.to_string())?;
@@ -867,7 +854,7 @@ index fbef370..a423286 100644
          .terminal_run(creation.params.clone())
          .await
 diff --git a/crates/hc-tui/src/operations/tests.rs b/crates/hc-tui/src/operations/tests.rs
-index 2cf7486..0f2cb5c 100644
+index dde949e..d26dd6e 100644
 --- a/crates/hc-tui/src/operations/tests.rs
 +++ b/crates/hc-tui/src/operations/tests.rs
 @@ -37,6 +37,7 @@ pub(super) fn edit(change: Change) -> Edit {
@@ -902,7 +889,7 @@ index 0000000..ddf91a3
 +        .collect()
 +}
 diff --git a/docs/layout.md b/docs/layout.md
-index 333961f..8d19def 100644
+index 8759296..52f0291 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -17,7 +17,8 @@ membership. Missing members join saved trees, stale/cross-tab members are pruned

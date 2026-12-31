@@ -6,10 +6,10 @@ now waits up to 50 ms for the document. When it comes later, the shared
 focus still replaces the first pane, unless the user has acted by then.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 994e537..62f0a67 100644
+index f1a0ab6..343fa01 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -22,6 +22,7 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -117,6 +117,7 @@ All notable changes to hc-tui are documented here. The format follows
  
  - Panes whose program ended by itself leave the stored layout with the next edit. They used to stay, so a tab that was split again and again could not be split any more after 64 times (`Invalid resulting layout`), and the document grew with every tab until the core's 1 MiB limit. Dead tabs and workspaces with a generated identity go too; labelled ones keep their name and place.
  - Clients and scripts that change the layout at the same moment now retry with short random pauses for up to three seconds. Before, about ten at once could end with `Layout kept changing` after a program had started.
@@ -18,10 +18,10 @@ index 994e537..62f0a67 100644
  - Large screenshots no longer push older ones out of a pane: each pane keeps up to 320 MB of decoded images per screen (Ghostty's default) instead of 64 MiB, which held only two 3200 px wide pictures. All hidden panes together keep at most 1 GiB; past it, the pane hidden longest loses its images and keeps its text.
  
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index ef73b20..b5bb52d 100644
+index c4381ff..77551a9 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -159,6 +159,7 @@ impl App {
+@@ -160,6 +160,7 @@ impl App {
              observer_mru: Default::default(),
              hidden_image_limit: image_budget::HIDDEN_IMAGE_BYTES,
              layout_seen: None,
@@ -30,7 +30,7 @@ index ef73b20..b5bb52d 100644
              focus_request_core_id: None,
              focus_request_doc: None,
 diff --git a/crates/hc-tui/src/app/input_dispatch.rs b/crates/hc-tui/src/app/input_dispatch.rs
-index 14cf438..8bf154b 100644
+index 7fa0e5c..93d5142 100644
 --- a/crates/hc-tui/src/app/input_dispatch.rs
 +++ b/crates/hc-tui/src/app/input_dispatch.rs
 @@ -7,6 +7,7 @@ impl App {
@@ -42,10 +42,10 @@ index 14cf438..8bf154b 100644
          // keys, pastes, IME text — queues behind it in order; mouse,
          // resize and focus keep running. Replayed events from the
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 5757ea3..6fc41ac 100644
+index ac779fd..967f9a8 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
-@@ -93,6 +93,7 @@ mod shared;
+@@ -96,6 +96,7 @@ mod shared;
  mod shared_focus;
  mod shell_state;
  mod sizing;
@@ -53,7 +53,7 @@ index 5757ea3..6fc41ac 100644
  mod synthesize;
  mod tab_status;
  mod tiled_geometry;
-@@ -252,6 +253,7 @@ pub struct App {
+@@ -255,6 +256,7 @@ pub struct App {
      /// Image bytes all hidden panes may hold together.
      hidden_image_limit: u64,
      layout_seen: Option<(String, u64)>,
@@ -62,7 +62,7 @@ index 5757ea3..6fc41ac 100644
      focus_request_core_id: Option<String>,
      focus_request_doc: Option<Arc<hc_proto::watch::Document>>,
 diff --git a/crates/hc-tui/src/app/routing.rs b/crates/hc-tui/src/app/routing.rs
-index eda32e8..523ca31 100644
+index a3dd5fe..fb1f8d4 100644
 --- a/crates/hc-tui/src/app/routing.rs
 +++ b/crates/hc-tui/src/app/routing.rs
 @@ -26,7 +26,7 @@ impl App {
@@ -75,7 +75,7 @@ index eda32e8..523ca31 100644
                  .projection
                  .snapshot
 diff --git a/crates/hc-tui/src/app/shared_focus.rs b/crates/hc-tui/src/app/shared_focus.rs
-index 47a2549..84e6b58 100644
+index 53532f5..c9e0c72 100644
 --- a/crates/hc-tui/src/app/shared_focus.rs
 +++ b/crates/hc-tui/src/app/shared_focus.rs
 @@ -65,13 +65,18 @@ impl App {
@@ -90,7 +90,7 @@ index 47a2549..84e6b58 100644
 +    /// focus while still synchronizing shared workspace, tab, split, order,
 +    /// and zoom structure.
      pub(super) fn follow_shared_focus(&mut self) {
-         if self.pending_actions > 0 {
+         if self.pending_layout_actions() > 0 {
              return;
          }
 +        let takes_over = self.takes_shared_focus();
@@ -110,17 +110,17 @@ index 47a2549..84e6b58 100644
                  return;
              }
 diff --git a/crates/hc-tui/src/app/shared_focus_tests.rs b/crates/hc-tui/src/app/shared_focus_tests.rs
-index 4aaacf7..7185f1b 100644
+index 58f429d..6599199 100644
 --- a/crates/hc-tui/src/app/shared_focus_tests.rs
 +++ b/crates/hc-tui/src/app/shared_focus_tests.rs
-@@ -983,3 +983,5 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
+@@ -989,3 +989,5 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
          "remote close fallback must remain passive"
      );
  }
 +#[path = "startup_and_size_tests.rs"]
 +mod startup_and_size;
 diff --git a/crates/hc-tui/src/app/sizing.rs b/crates/hc-tui/src/app/sizing.rs
-index 0caf861..02cbc76 100644
+index f34b44e..0f7c6b1 100644
 --- a/crates/hc-tui/src/app/sizing.rs
 +++ b/crates/hc-tui/src/app/sizing.rs
 @@ -92,6 +92,11 @@ impl SizingState {
@@ -365,10 +365,10 @@ index 0000000..d1245d9
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/view_sync.rs b/crates/hc-tui/src/app/view_sync.rs
-index c0513de..808c231 100644
+index 3a53533..3e83cf0 100644
 --- a/crates/hc-tui/src/app/view_sync.rs
 +++ b/crates/hc-tui/src/app/view_sync.rs
-@@ -127,7 +127,7 @@ impl App {
+@@ -129,7 +129,7 @@ impl App {
          // Resolve it before the single finalizing refresh below; the
          // provisional `project` runs through the incremental cache so an
          // unchanged endpoint never re-reads its structure.
@@ -378,10 +378,10 @@ index c0513de..808c231 100644
                  .project_cache
                  .is_unchanged(&self.view, self.focused.as_deref()))
 diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
-index 0e25287..fcda71f 100644
+index aa9918b..1b15cdc 100644
 --- a/crates/hc-tui/src/app/wake.rs
 +++ b/crates/hc-tui/src/app/wake.rs
-@@ -158,6 +158,7 @@ impl App {
+@@ -171,6 +171,7 @@ impl App {
              .chain(self.selection_highlight_clear_deadline)
              .chain(self.copy_feedback_deadline)
              .chain(self.waiting_due)
@@ -389,7 +389,7 @@ index 0e25287..fcda71f 100644
              .chain(self.branch.due)
              .chain(
                  self.worktree_remove_wait
-@@ -381,6 +382,7 @@ impl App {
+@@ -428,6 +429,7 @@ impl App {
          // The armed re-probe cadence fires through the same deadline;
          // publish-driven ticks already ran inside `on_view`.
          if deadline_due {
@@ -398,7 +398,7 @@ index 0e25287..fcda71f 100644
              self.tick_branch(now);
              self.tick_worktree_remove(now);
 diff --git a/crates/hc-tui/tests/app_loop_priority.rs b/crates/hc-tui/tests/app_loop_priority.rs
-index 91e1ef2..6d5a778 100644
+index 5931158..513aa90 100644
 --- a/crates/hc-tui/tests/app_loop_priority.rs
 +++ b/crates/hc-tui/tests/app_loop_priority.rs
 @@ -183,6 +183,9 @@ async fn key_and_ui_events_precede_queued_host_replies_and_data_bursts() {
@@ -422,7 +422,7 @@ index 91e1ef2..6d5a778 100644
          connected.expect("the session never connected")
      };
 diff --git a/docs/layout.md b/docs/layout.md
-index 8d19def..a1264a9 100644
+index 52f0291..d1764f3 100644
 --- a/docs/layout.md
 +++ b/docs/layout.md
 @@ -160,8 +160,11 @@ visible pane also holds a silent size lease, and covered zoom panes plus

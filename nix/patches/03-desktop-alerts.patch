@@ -9,10 +9,10 @@ terminal notification and the bell stay as the fallback. Unusable sound
 files are reported as config diagnostics at startup.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 46f4b6c..55757e2 100644
+index 81c7d2c..d07ba56 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -8,6 +8,8 @@ All notable changes to hc-tui are documented here. The format follows
+@@ -103,6 +103,8 @@ All notable changes to hc-tui are documented here. The format follows
  
  ### Added
  
@@ -295,10 +295,10 @@ index 0000000..f4112c0
 +    }
 +}
 diff --git a/crates/hc-tui/src/app/init.rs b/crates/hc-tui/src/app/init.rs
-index eba466a..0df47be 100644
+index 51b224e..8e9792c 100644
 --- a/crates/hc-tui/src/app/init.rs
 +++ b/crates/hc-tui/src/app/init.rs
-@@ -305,6 +305,7 @@ impl App {
+@@ -318,6 +318,7 @@ impl App {
              notification_hit: ratatui::layout::Rect::default(),
              notify_backend: crate::terminal_notify::detect_backend(),
              in_tmux: crate::terminal_notify::in_tmux(),
@@ -307,7 +307,7 @@ index eba466a..0df47be 100644
              seen_inflight: Default::default(),
              seen_tx,
 diff --git a/crates/hc-tui/src/app/mod.rs b/crates/hc-tui/src/app/mod.rs
-index 7bf68dd..7a778d5 100644
+index 5f35dad..4599616 100644
 --- a/crates/hc-tui/src/app/mod.rs
 +++ b/crates/hc-tui/src/app/mod.rs
 @@ -49,6 +49,7 @@ pub(crate) use focus_request::FOCUS_DOC_NAME;
@@ -318,7 +318,7 @@ index 7bf68dd..7a778d5 100644
  mod image_paste;
  mod init;
  pub(crate) mod input;
-@@ -524,6 +525,8 @@ pub struct App {
+@@ -565,6 +566,8 @@ pub struct App {
      /// OSC 9/99 backend + tmux wrap, detected once from the env.
      notify_backend: Option<crate::terminal_notify::TerminalNotificationBackend>,
      in_tmux: bool,
@@ -634,19 +634,19 @@ index 0000000..8c7eb9f
 +    assert_eq!(bells(&written), 0);
 +}
 diff --git a/crates/hc-tui/src/app/mod_tests/mod.rs b/crates/hc-tui/src/app/mod_tests/mod.rs
-index 4a4876a..8ac6b4b 100644
+index ddaec57..4dd6785 100644
 --- a/crates/hc-tui/src/app/mod_tests/mod.rs
 +++ b/crates/hc-tui/src/app/mod_tests/mod.rs
-@@ -30,6 +30,7 @@ mod focus_request;
- mod focus_request_gates;
+@@ -31,6 +31,7 @@ mod focus_request_gates;
  mod focus_request_reconnect;
  mod global_menu;
+ mod held_key_switch;
 +mod host_alerts;
  mod host_images;
  mod hyperlinks;
  mod image_paste;
 diff --git a/crates/hc-tui/src/app/notifications.rs b/crates/hc-tui/src/app/notifications.rs
-index f7d1c5c..77ec81a 100644
+index e5a843a..0e95fb2 100644
 --- a/crates/hc-tui/src/app/notifications.rs
 +++ b/crates/hc-tui/src/app/notifications.rs
 @@ -9,19 +9,15 @@ use super::*;
@@ -717,10 +717,10 @@ index f7d1c5c..77ec81a 100644
                  ToastDelivery::Terminal | ToastDelivery::System => {}
              }
 diff --git a/crates/hc-tui/src/app/runtime.rs b/crates/hc-tui/src/app/runtime.rs
-index e081372..d65a2b3 100644
+index 28f6d56..e2d44fb 100644
 --- a/crates/hc-tui/src/app/runtime.rs
 +++ b/crates/hc-tui/src/app/runtime.rs
-@@ -334,6 +334,7 @@ impl App {
+@@ -417,6 +417,7 @@ impl App {
                      }
                      None => image_read_done_open = false,
                  },
@@ -729,7 +729,7 @@ index e081372..d65a2b3 100644
                      match wake {
                          Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
 diff --git a/crates/hc-tui/src/app/synthesize.rs b/crates/hc-tui/src/app/synthesize.rs
-index bbe707d..44aa591 100644
+index f32763c..23788d8 100644
 --- a/crates/hc-tui/src/app/synthesize.rs
 +++ b/crates/hc-tui/src/app/synthesize.rs
 @@ -10,9 +10,10 @@
@@ -744,7 +744,7 @@ index bbe707d..44aa591 100644
  use std::collections::{HashMap, HashSet};
  use std::time::Instant;
  
-@@ -211,18 +212,6 @@ impl App {
+@@ -215,18 +216,6 @@ impl App {
          }
      }
  
@@ -764,10 +764,10 @@ index bbe707d..44aa591 100644
          &self,
          term: &hc_proto::terminal::Terminal,
 diff --git a/crates/hc-tui/src/app/wake.rs b/crates/hc-tui/src/app/wake.rs
-index 04a9062..0e25287 100644
+index 88e3c08..aa9918b 100644
 --- a/crates/hc-tui/src/app/wake.rs
 +++ b/crates/hc-tui/src/app/wake.rs
-@@ -54,7 +54,8 @@ pub(super) async fn recv_event(
+@@ -67,7 +67,8 @@ pub(super) async fn recv_event(
  /// to the wake's source instead of running every pass per wake.
  #[derive(Clone, Copy)]
  pub(super) enum WakeKind {
@@ -778,10 +778,10 @@ index 04a9062..0e25287 100644
      /// A UI event — key, text, paste, resize, focus or mouse.
      Input,
 diff --git a/crates/hc-tui/src/chrome/mod.rs b/crates/hc-tui/src/chrome/mod.rs
-index de29621..6f6c875 100644
+index 5ccb939..bd385c9 100644
 --- a/crates/hc-tui/src/chrome/mod.rs
 +++ b/crates/hc-tui/src/chrome/mod.rs
-@@ -192,7 +192,7 @@ pub struct ClientShellConfig {
+@@ -194,7 +194,7 @@ pub struct ClientShellConfig {
      /// `[ui.toast.clipboard]` — the copied-to-clipboard card.
      pub clipboard_toast_enabled: bool,
      pub clipboard_toast_position: crate::config::ToastClipboardPosition,
@@ -1083,7 +1083,7 @@ index 0000000..1d516ed
 +    }
 +}
 diff --git a/crates/hc-tui/src/lib.rs b/crates/hc-tui/src/lib.rs
-index f2963c1..9e80434 100644
+index e02df6e..c423dbb 100644
 --- a/crates/hc-tui/src/lib.rs
 +++ b/crates/hc-tui/src/lib.rs
 @@ -6,6 +6,7 @@
@@ -1102,7 +1102,7 @@ index f2963c1..9e80434 100644
  pub mod diag;
  pub(crate) mod file_links;
  pub mod host;
-@@ -35,6 +37,7 @@ pub mod raw_input;
+@@ -37,6 +39,7 @@ pub mod raw_input;
  pub mod reader;
  pub mod selection;
  pub mod sidebar;
@@ -1244,10 +1244,10 @@ index ab1797f..65e8916 100644
    is implemented: a successful nonempty copy shows the `copied to
    clipboard` card at the configured `position` for the reference's fixed
 diff --git a/docs/runtime.md b/docs/runtime.md
-index 8fea1c6..6bfeefd 100644
+index a1473de..d7342cf 100644
 --- a/docs/runtime.md
 +++ b/docs/runtime.md
-@@ -294,6 +294,37 @@ Limits of this first version:
+@@ -300,6 +300,37 @@ Limits of this first version:
    the number of placements. The 64 MiB limit applies once an image is stored.
  - Scrolling an image out of view frees its upload; scrolling back sends it again.
  

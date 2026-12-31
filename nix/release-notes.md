@@ -1,26 +1,22 @@
-hc-tui 0.1.59, built from upstream commit [`a98a2d6`](https://github.com/followcat/hc-tui/commit/a98a2d6e06f075ba9eae4ffc8b6e94b0eb30e814) (tag `v0.1.59`) plus this fork's changes. They are the patches in [`nix/patches`](https://github.com/yebei199/hc-tui/tree/nix/nix/patches), one per change, and are not in upstream.
+hc-tui 0.1.67, built from upstream commit [`385bb43`](https://github.com/followcat/hc-tui/commit/385bb431131130d643efd4ec3a79a95132b46823) (tag `v0.1.67`) plus this fork's changes. They are the patches in [`nix/patches`](https://github.com/yebei199/hc-tui/tree/nix/nix/patches), one per change, and are not in upstream.
 
-**Changed since `nix-v0.1.59-1`**
+**Changed since `nix-v0.1.59-2`**
 
-- A window you just opened no longer takes the size of the terminals it shows, whether or not other windows are open. It takes over when you first type, click, scroll or resize it, and then gives every pane in view its size at that moment. Before, a window that opened narrow and was widened right after gave each program two sizes, and a busy full-screen program such as Claude Code could stay cut off on the right.
-- So a new window you leave alone shows the programs at the width of the last window, even when it is the only one. Click it, type or resize it to change that. Coming back to it does not count as use before that.
-- Until the first use, pointer movement, lock keys and media keys are not passed to the programs.
-- Leaving a pane while a key is down no longer turns grapheme clusters (mode 2027) back on for the old connection of a program that had turned them off.
+- The base moved from upstream 0.1.59 to 0.1.67. The fork's size rules, drag order, alerts, relaunch and `hc-tui layout` behave as before, adapted to upstream's reworked code.
+- Four of the fork's patches are gone because upstream took them: pictures survive leaving a pane ([#189](https://github.com/followcat/hc-tui/pull/189)) and text from an input method is no held key ([#190](https://github.com/followcat/hc-tui/pull/190)).
 
-**Fixed since `nix-v0.1.57-1`**
+**New from upstream 0.1.60 to 0.1.67**
 
-- Pictures no longer disappear when you leave a pane after typing in it and come back. Typing Chinese, Japanese or Korean once was enough to lose them, and so was leaving while a key was still down.
-- Each time you left a pane after typing Chinese, Japanese or Korean text in it, its old connection could stay open and answer the program's queries a second time. Such text no longer counts as a key held down.
+- `Ctrl+B e` (`[keys] edit_scrollback`) opens the last 1 MiB of the focused pane in `$VISUAL` or `$EDITOR`, in a popup on the pane's machine.
+- Quick Preview plays more audio formats (M4A, AAC, AIFF, CAF and others) and shows more image formats.
+- `Ctrl+Click` follows a path or URL that a program broke across lines, and one wrapped in a tool call such as `Read(~/a.png)`.
+- New settings, all off or unchanged by default: `[keys] toggle_split_direction` turns a split between side by side and stacked, `[ui] tab_status_indicators` puts agent status icons in tab titles, `[ui] open_no_parent_workers_as_popup` opens agents without a parent in a popup, and `zoom = false` on a `type = "pane"` command opens a plain split.
+- The Machines popup manages Herdr Network peers on a core that offers them.
+- Terminal output is written by its own thread, so a stalled terminal no longer blocks the client, and a fast unbracketed paste is no longer cut off with "Pending terminal input exceeded the bounded queue". After a resize or a focus gain the client sets its keyboard, mouse and focus modes on the terminal again.
+- Many fixes around closing workspaces on the wrong machine, stale clicks after a resize, slow operations blocking others and Kitty uploads over the size limit.
+- The built-in agent skill (`hc-tui --skill`) says more about working with agents in other tabs, workspaces and machines.
 
-**New from upstream 0.1.58 and 0.1.59**
-
-- When the program in the focused pane uses the mouse, a `MOUSE` badge appears at the right of the tab bar, and on the borders of splits and popups. Click it, press `Ctrl+B M` (`[keys] toggle_mouse_tracking`) or use the pane's right-click menu to keep the mouse for hc-tui in that pane: dragging selects text and the wheel scrolls back. The same again gives the mouse back to the program.
-- `[ui] show_terminal_id = true` shows the `hc` address of each pane (`t1`) in tabs and on pane borders. Off by default ([#185](https://github.com/followcat/hc-tui/pull/185)).
-- A link a program left open no longer spreads over the whole screen after a tab switch or a soft reset, and kitty no longer highlights unrelated places together when you point at a link.
-- Upstream now has its own Nix flake, which builds from source without this fork's changes ([#184](https://github.com/followcat/hc-tui/pull/184)).
-- The built-in agent skill (`hc-tui --skill`) explains where to open another agent. In this build it also covers `hc-tui layout`.
-
-No setting was renamed or removed since `nix-v0.1.57-1`. See the upstream releases [0.1.58](https://github.com/followcat/hc-tui/releases/tag/v0.1.58) and [0.1.59](https://github.com/followcat/hc-tui/releases/tag/v0.1.59) for the rest.
+No setting was renamed or removed. See the upstream [CHANGELOG](https://github.com/followcat/hc-tui/blob/v0.1.67/CHANGELOG.md) for the rest.
 
 **Before you upgrade**
 
@@ -55,7 +51,7 @@ Coming from a release before `nix-v0.1.57-1`, read [its notes](https://github.co
 - The archive holds `hc-tui`, `LICENSE` and `NOTICE`. The binary is dynamically linked against glibc and libgcc, for x86_64 Linux.
 - On NixOS, wrap it with `autoPatchelfHook` and `stdenv.cc.cc.lib`. The recipe is the flake on the `nix` branch.
 - Elsewhere, prefer upstream's static musl build: this one needs a glibc as new as nixpkgs' at build time.
-- Check where it was built: `gh attestation verify hc-tui-0.1.59-x86_64-linux-gnu.tar.gz --repo yebei199/hc-tui`.
+- Check where it was built: `gh attestation verify hc-tui-0.1.67-x86_64-linux-gnu.tar.gz --repo yebei199/hc-tui`.
 
 **Known limits and not verified**
 
@@ -64,13 +60,14 @@ Coming from a release before `nix-v0.1.57-1`, read [its notes](https://github.co
 - Two real size changes in a window already in use still reach its programs as two. A full-screen program that is busy through both can stay cut off until it repaints.
 - On a core that takes more than 50 ms to send the layout, a new window shows the first tab before the one last in focus; used that early, it takes the size of that first tab only.
 - Popups and floating panes keep their old rule: they take the size when they open and when you type in them. Floating panes a new window finds already running wait for its first use.
-- The size rules were tried with real clients on herdr-core 0.1.23-1, 0.1.23-2 and 0.1.23-3, with window sizes and focus reports coming from a script, not on two real computers. The restart was tried with `HC_TUI_RELAUNCH`, not with the restart button.
+- The size rules were tried with real clients on herdr-core 0.1.23-1 to 0.1.23-3 with the 0.1.59 base, with window sizes and focus reports coming from a script, not on two real computers. On the 0.1.67 base they were run only through the fork's tests, as was the restart.
 - Pictures drawn before a relaunch are gone until the program draws them again.
 - A picture still being sent at the moment you leave a pane with a key down is lost.
+- `hc-tui layout` ignores `[ui] open_no_parent_workers_as_popup` and treats an agent without a parent as a pane.
 - Narrow text from an input method, such as “ or …, can still keep an old connection open after you leave the pane, unless the program asks for every key as an escape code. The pictures stay.
 - The relaunch was tested with a terminal emulator standing in for the host, not on a real kitty or Ghostty window. `--remote` relaunch was tried with a stand-in `ssh`. A relaunch through a real Nix profile link was not tried.
 - `hc-tui --remote <host> layout …` starts a stopped core on that host.
 - After hiding and showing a floating pane, its image returns only when the program draws it again.
 - Images in floating panes and the sound players were tested with stand-ins, not on a real kitty window and not by ear. macOS was not tested.
-- The test suite is not run in this build, which checks only the version output. On NixOS, `cargo test` passes on the patched source; the tests that need a real core, sshd or agent are skipped there.
+- The test suite is not run in this build, which checks only the version output. For this release only the tests that the patches add or change were run on NixOS, not the whole suite; they pass, and the one that needs a real core was skipped.
 - Only tested on NixOS.
